@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <utility>
 
 namespace oyama { namespace storage {
@@ -112,7 +113,6 @@ std::vector<std::string> ConnectionConfig::candidate_socket_dirs(int port) {
     }
     append_unique(dirs, "/run/postgresql");
     append_unique(dirs, "/var/run/postgresql");
-    append_unique(dirs, "/tmp");
     return dirs;
 }
 
@@ -120,8 +120,9 @@ oyama::optional<std::string> ConnectionConfig::find_socket_dir(int port) {
     for (const auto& directory : candidate_socket_dirs(port)) {
         const auto socket = oyama::fs::path(directory) /
                             (".s.PGSQL." + std::to_string(port));
-        std::error_code error;
-        if (oyama::fs::exists(socket, error) && !error) {
+        struct stat metadata {};
+        if (::lstat(socket.c_str(), &metadata) == 0 &&
+            S_ISSOCK(metadata.st_mode)) {
             return directory;
         }
     }

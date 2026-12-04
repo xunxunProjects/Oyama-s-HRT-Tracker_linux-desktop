@@ -10,6 +10,10 @@
 
 #include "oyama/pk.h"
 
+/* A pellet dissolves 0.65% of its dose per day and lasts about 154 days. */
+#define OYAMA_PK_PELLET_FRACTION_PER_DAY 0.0065
+#define OYAMA_PK_PELLET_WEAR_H ((1.0 / OYAMA_PK_PELLET_FRACTION_PER_DAY) * 24.0)
+
 typedef struct oyama_pk_route_module {
     int (*owns)(oyama_pk_route route, oyama_pk_ester ester);
     double (*bioavailability)(oyama_pk_route route, oyama_pk_ester ester,

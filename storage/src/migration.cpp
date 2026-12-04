@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
-#include <fstream>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <iomanip>
 #include <map>
 #include <regex>
 #include <sstream>
 #include <string>
-#include <system_error>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 namespace oyama { namespace storage {
@@ -45,17 +49,68 @@ bool is_blank(oyama::string_view data) {
     });
 }
 
-std::string read_file(const oyama::fs::path& path) {
-    std::ifstream input(path.c_str(), std::ios::binary);
-    if (!input) {
-        throw Error("could not open migration: " + path.string());
-    }
-    std::string contents((std::istreambuf_iterator<char>(input)),
-                         std::istreambuf_iterator<char>());
-    if (input.bad()) {
-        throw Error("could not read migration: " + path.string());
+std::string read_file(int fd, const oyama::fs::path& path) {
+    std::string contents;
+    char buffer[64 * 1024];
+    for (;;) {
+        const ssize_t count = ::read(fd, buffer, sizeof buffer);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            throw Error("could not read migration: " + path.string());
+        }
+        if (count == 0) {
+            break;
+        }
+        contents.append(buffer, static_cast<std::size_t>(count));
     }
     return contents;
+}
+
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int fd) : fd_(fd) {}
+    ~FileDescriptor() {
+        if (fd_ >= 0) {
+            (void)::close(fd_);
+        }
+    }
+    FileDescriptor(const FileDescriptor&) = delete;
+    FileDescriptor& operator=(const FileDescriptor&) = delete;
+
+    OYAMA_NODISCARD int get() const noexcept { return fd_; }
+    void release() noexcept { fd_ = -1; }
+
+private:
+    int fd_;
+};
+
+class DirectoryHandle {
+public:
+    explicit DirectoryHandle(DIR* directory) : directory_(directory) {}
+    ~DirectoryHandle() {
+        if (directory_ != nullptr) {
+            (void)::closedir(directory_);
+        }
+    }
+    DirectoryHandle(const DirectoryHandle&) = delete;
+    DirectoryHandle& operator=(const DirectoryHandle&) = delete;
+
+    OYAMA_NODISCARD DIR* get() const noexcept { return directory_; }
+
+private:
+    DIR* directory_;
+};
+
+bool trusted_directory(const struct stat& info) {
+    if (!S_ISDIR(info.st_mode)) {
+        return false;
+    }
+    if (info.st_uid != ::geteuid() && info.st_uid != 0) {
+        return false;
+    }
+    return (info.st_mode & 0022) == 0;
 }
 
 void ensure_migrations_table(Connection& connection) {
@@ -107,6 +162,17 @@ const Migration* find_migration(const std::vector<Migration>& migrations,
 
 }  // namespace
 
+bool migrations_directory_is_safe(const oyama::fs::path& directory) {
+    struct stat info {};
+    if (::lstat(directory.c_str(), &info) != 0) {
+        return errno == ENOENT;
+    }
+    if (S_ISLNK(info.st_mode)) {
+        return false;
+    }
+    return trusted_directory(info);
+}
+
 MigrationRunner::MigrationRunner(oyama::fs::path directory)
     : directory_(std::move(directory)) {}
 
@@ -115,27 +181,65 @@ const oyama::fs::path& MigrationRunner::directory() const noexcept {
 }
 
 std::vector<Migration> MigrationRunner::load() const {
-    std::error_code error;
-    if (!oyama::fs::exists(directory_, error) || error) {
-        throw Error("migration directory does not exist: " + directory_.string());
+    const int raw_fd = ::open(
+        directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (raw_fd < 0) {
+        if (errno == ENOENT) {
+            throw Error("migration directory does not exist: " +
+                        directory_.string());
+        }
+        if (errno == ELOOP) {
+            throw Error("migration directory must not be a symlink: " +
+                        directory_.string());
+        }
+        if (errno == ENOTDIR) {
+            throw Error("migration path is not a directory: " +
+                        directory_.string());
+        }
+        throw Error("could not open migration directory: " +
+                    directory_.string() + ": " + std::strerror(errno));
     }
-    if (!oyama::fs::is_directory(directory_, error) || error) {
-        throw Error("migration path is not a directory: " + directory_.string());
+    FileDescriptor directory_fd(raw_fd);
+
+    struct stat info {};
+    if (::fstat(directory_fd.get(), &info) != 0) {
+        throw Error("could not inspect migration directory: " +
+                    directory_.string() + ": " + std::strerror(errno));
     }
+    if (!trusted_directory(info)) {
+        throw Error(
+            "migration directory is not safe (must be a real directory owned "
+            "by the current user or root and not group/world writable): " +
+            directory_.string());
+    }
+
+    DIR* raw_directory = ::fdopendir(directory_fd.get());
+    if (raw_directory == nullptr) {
+        throw Error("could not list migration directory: " +
+                    directory_.string() + ": " + std::strerror(errno));
+    }
+    directory_fd.release();
+    DirectoryHandle directory(raw_directory);
 
     static const std::regex filename_pattern(
         R"(^([0-9]{4})_([A-Za-z0-9_]+)\.sql$)");
 
     std::vector<Migration> migrations;
-    oyama::fs::directory_iterator iterator(directory_, error);
-    if (error) {
-        throw Error("could not list migration directory: " + directory_.string());
-    }
-    for (const auto& entry : iterator) {
-        if (!oyama::fs::is_regular_file(entry.path())) {
+    for (;;) {
+        errno = 0;
+        const struct dirent* entry = ::readdir(directory.get());
+        if (entry == nullptr) {
+            if (errno != 0) {
+                throw Error("could not list migration directory: " +
+                            directory_.string() + ": " +
+                            std::strerror(errno));
+            }
+            break;
+        }
+        const std::string filename = entry->d_name;
+        if (filename == "." || filename == "..") {
             continue;
         }
-        const std::string filename = entry.path().filename().string();
         const bool sql_file = filename.size() >= 4 &&
                               filename.compare(filename.size() - 4, 4, ".sql") == 0;
         if (!sql_file) {
@@ -152,7 +256,27 @@ std::vector<Migration> MigrationRunner::load() const {
             throw Error("migration version must be positive: " + filename);
         }
 
-        const std::string sql = read_file(entry.path());
+        const int raw_file = ::openat(::dirfd(directory.get()), filename.c_str(),
+                                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (raw_file < 0) {
+            if (errno == ELOOP) {
+                throw Error("migration must not be a symlink: " + filename);
+            }
+            throw Error("could not open migration: " + filename + ": " +
+                        std::strerror(errno));
+        }
+        FileDescriptor file(raw_file);
+        struct stat file_info {};
+        if (::fstat(file.get(), &file_info) != 0) {
+            throw Error("could not inspect migration: " + filename + ": " +
+                        std::strerror(errno));
+        }
+        if (!S_ISREG(file_info.st_mode)) {
+            continue;
+        }
+
+        const oyama::fs::path path = directory_ / filename;
+        const std::string sql = read_file(file.get(), path);
         if (is_blank(sql)) {
             throw Error("migration is empty: " + filename);
         }
@@ -160,7 +284,7 @@ std::vector<Migration> MigrationRunner::load() const {
         migrations.push_back(Migration{
             version,
             match[2].str(),
-            entry.path(),
+            path,
             sql,
             checksum_of(sql),
         });

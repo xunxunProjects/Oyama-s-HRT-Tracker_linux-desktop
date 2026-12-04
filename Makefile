@@ -1,4 +1,4 @@
-# Portable build wrapper for Linux, FreeBSD, OpenBSD, and NetBSD.
+# Portable build wrapper for Linux.
 #
 # Everything here is intentionally plain Make: no GNU-only functions are
 # required. The real build configuration remains CMake; this is the short path

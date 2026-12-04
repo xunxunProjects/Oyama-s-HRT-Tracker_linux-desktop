@@ -2,9 +2,13 @@
 #include "legacy_migration_worker.h"
 
 #include <QCoreApplication>
+#include <QDate>
 #include <QDateTime>
+#include <QDir>
 #include <QEvent>
 #include <QMetaObject>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QThread>
 #include <QTimeZone>
 #include <QTimer>
@@ -25,10 +29,13 @@
 #include <oyama/bip39.h>
 #include <oyama/bip39.h>
 #include <oyama/pk.h>
+#include <oyama/storage/backup.h>
 #include <oyama/storage/legacy_migration.h>
 #include <oyama/storage/legacy_promotion.h>
 #include <oyama/storage/passphrase.h>
 #include <oyama/storage/vault_dose_event_repository.h>
+#include <oyama/storage/vault_lab_result_repository.h>
+#include <oyama/storage/vault_preferences_repository.h>
 #include <oyama/storage/vault_settings_repository.h>
 
 namespace {
@@ -46,6 +53,7 @@ using oyama::storage::Mode;
 using oyama::storage::PromotionState;
 using oyama::storage::Passphrase;
 using oyama::storage::VaultDoseEventRepository;
+using oyama::storage::VaultLabResultRepository;
 using oyama::storage::VaultSettingsRepository;
 using oyama::storage::VaultState;
 using oyama::storage::VaultStore;
@@ -62,19 +70,23 @@ constexpr const char* kPlaintextWarning =
 oyama::fs::path migrations_dir() {
     if (const char* value = std::getenv("OYAMA_MIGRATIONS_DIR");
         value != nullptr && *value != '\0') {
-        return value;
+        const oyama::fs::path path(value);
+        if (!path.is_absolute()) {
+            throw std::runtime_error(
+                "OYAMA_MIGRATIONS_DIR must be an absolute path");
+        }
+        return path;
     }
-#ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
-    if (oyama::fs::is_directory(OYAMA_DEFAULT_MIGRATIONS_DIR)) {
-        return OYAMA_DEFAULT_MIGRATIONS_DIR;
-    }
-#endif
 #ifdef OYAMA_INSTALL_MIGRATIONS_DIR
     if (oyama::fs::is_directory(OYAMA_INSTALL_MIGRATIONS_DIR)) {
         return OYAMA_INSTALL_MIGRATIONS_DIR;
     }
 #endif
-    return "storage/migrations";
+#ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
+    return OYAMA_DEFAULT_MIGRATIONS_DIR;
+#else
+    return oyama::fs::path();
+#endif
 }
 
 oyama::optional<oyama_pk_route> route_from(const QString& value) {
@@ -232,6 +244,50 @@ std::int64_t now_ms() {
     return QDateTime::currentMSecsSinceEpoch();
 }
 
+QStringList string_list(const std::vector<std::string>& values) {
+    QStringList list;
+    for (const auto& value : values) {
+        list.append(QString::fromStdString(value));
+    }
+    return list;
+}
+
+QVariantMap backup_preview_map(
+    const oyama::storage::BackupPreview& preview) {
+    QVariantMap result;
+    result["ok"] = preview.ok;
+    result["errors"] = string_list(preview.errors);
+    result["issues"] = string_list(preview.issues);
+    result["missing"] = string_list(preview.missing);
+    result["blocked"] = string_list(preview.blocked);
+    result["removedIds"] = string_list(preview.removed_ids);
+
+    QVariantMap counts;
+    for (const auto& entry : preview.counts) {
+        QVariantMap count;
+        count["events"] = static_cast<qulonglong>(entry.second.events);
+        count["labResults"] =
+            static_cast<qulonglong>(entry.second.lab_results);
+        count["doseTemplates"] =
+            static_cast<qulonglong>(entry.second.dose_templates);
+        count["quickDoses"] =
+            static_cast<qulonglong>(entry.second.quick_doses);
+        count["supplies"] = static_cast<qulonglong>(entry.second.supplies);
+        count["plan"] = static_cast<qulonglong>(entry.second.plan);
+        count["deletions"] = static_cast<qulonglong>(entry.second.deletions);
+        counts[QString::fromStdString(entry.first)] = count;
+    }
+    result["counts"] = counts;
+
+    QVariantMap stats;
+    stats["added"] = static_cast<qulonglong>(preview.stats.added);
+    stats["updated"] = static_cast<qulonglong>(preview.stats.updated);
+    stats["skipped"] = static_cast<qulonglong>(preview.stats.skipped);
+    stats["removed"] = static_cast<qulonglong>(preview.stats.removed);
+    result["stats"] = stats;
+    return result;
+}
+
 LocalClusterConfig cluster_config_for(const AppConfig& config,
                                       const oyama::fs::path& data_dir,
                                       const oyama::fs::path& socket_dir) {
@@ -376,6 +432,20 @@ void AppController::setMode(const QString& mode) {
     if (mode_ == mode) {
         return;
     }
+    if (vault_state_ == "unlocked" && vault_ && vault_->is_unlocked()) {
+        try {
+            oyama::storage::VaultPreferencesRepository(*vault_).set(
+                oyama::storage::Preference{
+                    "ui-mode", "\"" + mode.toStdString() + "\"", now_ms()});
+            QSettings().remove("ui/mode");
+        } catch (const std::exception& error) {
+            fail("status.database_error",
+                 QString("Database error: ") +
+                     QString::fromUtf8(error.what()),
+                 {QString::fromUtf8(error.what())});
+            return;
+        }
+    }
     mode_ = mode;
     emit modeChanged();
     if (vault_state_ == "unlocked") {
@@ -436,6 +506,7 @@ void AppController::clear_setup() {
 
 void AppController::clear_models() {
     doses_.clear();
+    lab_results_.clear();
     curve_.clear();
     current_e2_ = 0.0;
     current_cpa_ = 0.0;
@@ -961,6 +1032,45 @@ void AppController::load_data() {
         return;
     }
     settings_ = VaultSettingsRepository(*vault_).get();
+    oyama::storage::VaultPreferencesRepository preferences(*vault_);
+    QString selected_mode;
+    bool vault_mode_valid = false;
+    const auto mode_pref = preferences.get("ui-mode");
+    if (mode_pref.has_value()) {
+        QString candidate =
+            QString::fromStdString(mode_pref->value_json).trimmed();
+        if (candidate.startsWith('"') && candidate.endsWith('"') &&
+            candidate.size() >= 2) {
+            candidate = candidate.mid(1, candidate.size() - 2);
+        }
+        if (candidate == "transfem" || candidate == "transmasc") {
+            selected_mode = candidate;
+            vault_mode_valid = true;
+        }
+    }
+    if (!vault_mode_valid) {
+        // Upgrade path: releases before the vault-backed mode stored it in
+        // QSettings.  Migrate the validated value once, then remove the
+        // plaintext key.  If the write fails, keep the key for the next
+        // unlock but still show the right mode now.
+        const QString legacy = QSettings().value("ui/mode").toString();
+        if (legacy == "transfem" || legacy == "transmasc") {
+            try {
+                preferences.set(oyama::storage::Preference{
+                    "ui-mode", "\"" + legacy.toStdString() + "\"", now_ms()});
+                QSettings().remove("ui/mode");
+            } catch (const std::exception&) {
+                // Keep the legacy key; a later unlock retries the migration.
+            }
+            selected_mode = legacy;
+        }
+    } else {
+        QSettings().remove("ui/mode");
+    }
+    if (!selected_mode.isEmpty() && selected_mode != mode_) {
+        mode_ = selected_mode;
+        emit modeChanged();
+    }
     const auto parsed_mode = oyama::storage::parse_mode(mode_.toStdString());
     if (!parsed_mode.has_value()) {
         fail("status.invalid_mode", "Invalid mode: " + mode_, {mode_});
@@ -978,6 +1088,23 @@ void AppController::load_data() {
         item["timeLabel"] = formatTime(event.time_h);
         item["extras"] = QString::fromStdString(event.extras_json);
         doses_.append(item);
+    }
+    auto labs = VaultLabResultRepository(*vault_).list(*parsed_mode);
+    std::sort(labs.begin(), labs.end(),
+              [](const oyama::storage::LabResult& left,
+                 const oyama::storage::LabResult& right) {
+                  return left.time_h > right.time_h;
+              });
+    lab_results_.clear();
+    for (const auto& lab : labs) {
+        QVariantMap item;
+        item["id"] = QString::fromStdString(lab.id);
+        item["timeH"] = lab.time_h;
+        item["timeLabel"] = formatTime(lab.time_h);
+        item["value"] = lab.value;
+        item["unit"] = QString::fromStdString(lab.unit);
+        item["assay"] = QString::fromStdString(lab.assay);
+        lab_results_.append(item);
     }
     const bool curve_ok = compute_curve(events);
     start_idle_timer();
@@ -1294,7 +1421,8 @@ bool AppController::removeDose(const QString& id) {
         return false;
     }
     try {
-        (void)VaultDoseEventRepository(*vault_).remove(id.toStdString());
+        (void)VaultDoseEventRepository(*vault_)
+            .remove_with_tombstone(id.toStdString(), now_ms());
         load_data();
         setStatus("status.dose_removed", "Dose removed.");
         emit changed();
@@ -1311,6 +1439,135 @@ bool AppController::removeDose(const QString& id) {
 double AppController::nowHours() const {
     return static_cast<double>(QDateTime::currentMSecsSinceEpoch()) /
            3600000.0;
+}
+
+bool AppController::exportBackup(const QString& path, bool plaintext,
+                                 const QString& phrase) {
+    if (!require_unlocked()) {
+        return false;
+    }
+    if (path.trimmed().isEmpty()) {
+        setStatus("status.backup_failed", "Choose a backup file first.",
+             {"Choose a backup file first."});
+        return false;
+    }
+    if (!plaintext && phrase.trimmed().isEmpty()) {
+        setStatus("status.backup_failed",
+             "Enter the vault phrase to encrypt the backup.",
+             {"Enter the vault phrase to encrypt the backup."});
+        return false;
+    }
+    if (!plaintext) {
+        try {
+            oyama::storage::VaultStore check(app_config_.connection_config());
+            check.open();
+            check.unlock(phrase.toStdString());
+        } catch (const std::exception&) {
+            setStatus("status.backup_bad_phrase",
+                      "The phrase does not unlock this vault.",
+                      {"The phrase does not unlock this vault."});
+            return false;
+        }
+    }
+    try {
+        const oyama::fs::path target(path.toStdString());
+        if (plaintext) {
+            oyama::storage::export_backup(*vault_, target, now_ms());
+        } else {
+            oyama::storage::export_encrypted_backup(
+                *vault_, target, now_ms(), phrase.toStdString());
+        }
+        setStatus("status.backup_exported",
+                  "Backup exported to " + path, {path});
+        emit changed();
+        return true;
+    } catch (const std::exception& error) {
+        setStatus("status.backup_failed",
+             QString("Could not export the backup: ") +
+                 QString::fromUtf8(error.what()),
+             {QString::fromUtf8(error.what())});
+        return false;
+    }
+}
+
+QVariantMap AppController::previewBackup(const QString& path,
+                                         const QString& phrase) {
+    if (!require_unlocked()) {
+        return {{"ok", false}};
+    }
+    try {
+        const auto preview = oyama::storage::preview_backup(
+            *vault_, oyama::fs::path(path.toStdString()), now_ms(),
+            phrase.toStdString());
+        return backup_preview_map(preview);
+    } catch (const std::exception& error) {
+        setStatus("status.backup_failed",
+             QString("Could not preview the backup: ") +
+                 QString::fromUtf8(error.what()),
+             {QString::fromUtf8(error.what())});
+        QVariantMap result;
+        result["ok"] = false;
+        result["errors"] = QStringList{QString::fromUtf8(error.what())};
+        return result;
+    }
+}
+
+QVariantMap AppController::importBackup(const QString& path,
+                                        const QString& phrase) {
+    if (!require_unlocked()) {
+        return {{"ok", false}, {"applied", false}};
+    }
+    try {
+        const auto imported = oyama::storage::import_backup(
+            *vault_, oyama::fs::path(path.toStdString()), now_ms(),
+            phrase.toStdString());
+        QVariantMap result = backup_preview_map(imported.preview);
+        result["applied"] = imported.applied;
+        if (imported.applied) {
+            load_data();
+            setStatus("status.backup_imported",
+                      "Backup imported from " + path, {path});
+        }
+        emit changed();
+        return result;
+    } catch (const std::exception& error) {
+        setStatus("status.backup_failed",
+             QString("Could not import the backup: ") +
+                 QString::fromUtf8(error.what()),
+             {QString::fromUtf8(error.what())});
+        QVariantMap result;
+        result["ok"] = false;
+        result["applied"] = false;
+        result["errors"] = QStringList{QString::fromUtf8(error.what())};
+        return result;
+    }
+}
+
+bool AppController::backupFileIsEncrypted(const QString& path) {
+    if (!require_unlocked()) {
+        return false;
+    }
+    try {
+        return oyama::storage::backup_file_is_encrypted(
+            oyama::fs::path(path.toStdString()));
+    } catch (const std::exception& error) {
+        setStatus("status.backup_failed",
+             QString("Could not inspect the backup: ") +
+                 QString::fromUtf8(error.what()),
+             {QString::fromUtf8(error.what())});
+        return false;
+    }
+}
+
+QString AppController::defaultBackupPath(bool encrypted) const {
+    QString directory =
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (directory.isEmpty()) {
+        directory = QDir::homePath();
+    }
+    return directory + "/oyama-hrt-backup-" +
+           QDate::currentDate().toString("yyyyMMdd") +
+           (encrypted ? ".oyamaebk" : ".json");
 }
 
 QString AppController::formatTime(double time_h) const {

@@ -1,7 +1,10 @@
 #include <oyama/storage/storage.h>
+#include <oyama/storage/secret.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +12,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <vector>
 
@@ -49,6 +54,34 @@ void write_file(const oyama::fs::path& path, oyama::string_view contents) {
     out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
 }
 
+void test_error_hierarchy() {
+    bool vault_caught = false;
+    bool codec_caught = false;
+    bool legacy_caught = false;
+    try {
+        throw oyama::storage::VaultError(1, "vault failure");
+    } catch (const oyama::storage::Error&) {
+        vault_caught = true;
+    } catch (...) {
+    }
+    try {
+        throw oyama::storage::VaultCodecError("kind", "id", "field", "codec");
+    } catch (const oyama::storage::Error&) {
+        codec_caught = true;
+    } catch (...) {
+    }
+    try {
+        throw oyama::storage::LegacyMigrationError(
+            "kind", "id", "field", "legacy");
+    } catch (const oyama::storage::Error&) {
+        legacy_caught = true;
+    } catch (...) {
+    }
+    check(vault_caught, "VaultError is a storage Error");
+    check(codec_caught, "VaultCodecError is a storage Error");
+    check(legacy_caught, "LegacyMigrationError is a storage Error");
+}
+
 void test_mode_round_trip() {
     check(oyama::storage::to_string(Mode::Transfem) == "transfem",
           "transfem serializes");
@@ -73,6 +106,73 @@ void test_uuid_generation() {
     check(oyama::storage::is_uuid(id), "generated UUID validates");
     check(!oyama::storage::is_uuid("not-a-uuid"), "garbage is not a UUID");
     check(id != oyama::storage::generate_uuid_v4(), "UUIDs differ");
+}
+
+void test_secret_wipe() {
+    std::string secret(256, 'x');
+    const std::size_t size = secret.size();
+    const char* storage = secret.data();
+    oyama::storage::wipe_string(secret);
+    check(secret.empty(), "secret is cleared");
+    bool zeroed = true;
+    for (std::size_t index = 0; index < size; ++index) {
+        if (storage[index] != '\0') {
+            zeroed = false;
+        }
+    }
+    check(zeroed, "all secret bytes are zeroed before clear");
+}
+
+void test_socket_discovery() {
+    const char* old_socket = std::getenv("OYAMA_PG_SOCKET");
+    const std::string saved_socket = old_socket != nullptr ? old_socket : "";
+    const bool had_socket = old_socket != nullptr;
+    const char* old_pghost = std::getenv("PGHOST");
+    const std::string saved_pghost = old_pghost != nullptr ? old_pghost : "";
+    const bool had_pghost = old_pghost != nullptr;
+
+    const auto dir = make_temp_dir();
+    const int port = 50000 + (::getpid() % 10000);
+    (void)setenv("OYAMA_PG_SOCKET", dir.c_str(), 1);
+    (void)unsetenv("PGHOST");
+
+    const auto dirs = ConnectionConfig::candidate_socket_dirs(port);
+    check(std::find(dirs.begin(), dirs.end(), "/tmp") == dirs.end(),
+          "socket candidates exclude /tmp");
+
+    const std::string name = ".s.PGSQL." + std::to_string(port);
+    write_file(dir / name, "not a socket");
+    check(!ConnectionConfig::find_socket_dir(port).has_value(),
+          "a regular file is not a socket");
+    (void)oyama::fs::remove(dir / name);
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    check(fd >= 0, "test socket created");
+    if (fd >= 0) {
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const std::string path = (dir / name).string();
+        std::snprintf(address.sun_path, sizeof(address.sun_path), "%s",
+                      path.c_str());
+        check(::bind(fd, reinterpret_cast<sockaddr*>(&address),
+                     sizeof(address)) == 0,
+              "test socket bound");
+        const auto found = ConnectionConfig::find_socket_dir(port);
+        check(found.has_value() && *found == dir.string(),
+              "a Unix socket is accepted");
+        (void)::close(fd);
+    }
+    if (had_socket) {
+        (void)setenv("OYAMA_PG_SOCKET", saved_socket.c_str(), 1);
+    } else {
+        (void)unsetenv("OYAMA_PG_SOCKET");
+    }
+    if (had_pghost) {
+        (void)setenv("PGHOST", saved_pghost.c_str(), 1);
+    } else {
+        (void)unsetenv("PGHOST");
+    }
+    oyama::fs::remove_all(dir);
 }
 
 void test_migration_discovery() {
@@ -136,6 +236,95 @@ void test_migration_missing_directory() {
         rejected = true;
     }
     check(rejected, "missing migration directory is rejected");
+}
+
+void test_migration_directory_permissions() {
+    const auto dir = make_temp_dir();
+    write_file(dir / "0001_first.sql", "SELECT 1;\n");
+    oyama::fs::permissions(dir, oyama::fs::perms::owner_all |
+                                    oyama::fs::perms::group_write |
+                                    oyama::fs::perms::others_write);
+    bool rejected = false;
+    try {
+        (void)oyama::storage::MigrationRunner(dir).load();
+    } catch (const oyama::storage::Error&) {
+        rejected = true;
+    }
+    check(rejected, "group/world-writable migration directory is rejected");
+
+    oyama::fs::permissions(dir, oyama::fs::perms::owner_all);
+    check_equal(oyama::storage::MigrationRunner(dir).load().size(),
+                std::size_t{1}, "private migration directory loads");
+
+    oyama::fs::permissions(dir, oyama::fs::perms::owner_all |
+                                    oyama::fs::perms::group_read |
+                                    oyama::fs::perms::group_exec |
+                                    oyama::fs::perms::others_read |
+                                    oyama::fs::perms::others_exec);
+    check_equal(oyama::storage::MigrationRunner(dir).load().size(),
+                std::size_t{1}, "0755 owner migration directory loads");
+    oyama::fs::remove_all(dir);
+}
+
+void test_config_file_security() {
+    const auto dir = make_temp_dir();
+    const auto path = dir / "config";
+    oyama::storage::AppConfig config;
+    config.backend = oyama::storage::Backend::Managed;
+    config.socket_dir = (dir / "socket").string();
+    config.data_dir = (dir / "pgdata").string();
+    config.port = 5432;
+    config.dbname = "oyama_hrt";
+    config.user = "tester";
+    oyama::storage::save_app_config(config, path);
+    check(oyama::storage::load_app_config(path).has_value(),
+          "private config file loads");
+
+    const auto real = dir / "config.real";
+    oyama::fs::rename(path, real);
+    oyama::fs::create_symlink(real, path);
+    bool symlink_rejected = false;
+    try {
+        (void)oyama::storage::load_app_config(path);
+    } catch (const oyama::storage::Error&) {
+        symlink_rejected = true;
+    }
+    check(symlink_rejected, "symlinked config file is rejected");
+    oyama::fs::remove(path);
+    oyama::fs::rename(real, path);
+
+    oyama::fs::permissions(path, oyama::fs::perms::owner_read |
+                                    oyama::fs::perms::owner_write |
+                                    oyama::fs::perms::group_read |
+                                    oyama::fs::perms::others_read);
+    bool loose_rejected = false;
+    try {
+        (void)oyama::storage::load_app_config(path);
+    } catch (const oyama::storage::Error&) {
+        loose_rejected = true;
+    }
+    check(loose_rejected, "group/world-readable config file is rejected");
+
+    oyama::fs::permissions(path, oyama::fs::perms::owner_read |
+                                    oyama::fs::perms::owner_write);
+    check(oyama::storage::load_app_config(path).has_value(),
+          "0600 config file loads");
+    oyama::fs::remove_all(dir);
+}
+
+void test_migration_directory_symlink() {
+    const auto dir = make_temp_dir();
+    write_file(dir / "0001_first.sql", "SELECT 1;\n");
+    const auto link = dir / "migrations-link";
+    oyama::fs::create_directory_symlink(dir, link);
+    bool rejected = false;
+    try {
+        (void)oyama::storage::MigrationRunner(link).load();
+    } catch (const oyama::storage::Error&) {
+        rejected = true;
+    }
+    check(rejected, "symlinked migration directory is rejected");
+    oyama::fs::remove_all(dir);
 }
 
 oyama::fs::path migrations_dir() {
@@ -267,10 +456,16 @@ void test_integration() {
 int main() {
     try {
         test_mode_round_trip();
+        test_error_hierarchy();
         test_uuid_generation();
+        test_secret_wipe();
+        test_socket_discovery();
         test_migration_discovery();
         test_migration_rejects_bad_files();
         test_migration_missing_directory();
+        test_migration_directory_permissions();
+        test_migration_directory_symlink();
+        test_config_file_security();
         test_integration();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: unexpected exception: " << error.what() << '\n';

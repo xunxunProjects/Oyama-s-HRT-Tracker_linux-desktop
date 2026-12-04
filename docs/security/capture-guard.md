@@ -12,8 +12,15 @@ and blacks out the application window while they are running.
 3. X11 RECORD: `security/src/capture_x11.c` is a placeholder in this release; it
    is not an active detection layer.
 
-`OYAMA_CAPTURE_POLL_MS` changes the poll interval (default 100 ms).
-`OYAMA_CAPTURE_PROC_ROOT` changes the proc root for tests.
+`OYAMA_CAPTURE_POLL_MS` changes the poll interval (default 100 ms). Tests use
+`oyama_capture_guard_set_proc_root()`; there is no environment override for
+the proc root.
+
+The guard reports a matching process at most once per second while it remains
+alive, and the overlay stays active while those reports continue. This is
+intended for long-lived screenshot tools, but it also means an unrelated local
+process that can set its own `comm` or `argv[0]` to a detected name can hold
+the overlay up until it exits. Detection is best-effort and spoofable.
 
 ## Best-effort warning
 

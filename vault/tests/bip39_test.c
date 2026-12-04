@@ -143,6 +143,30 @@ static void test_normalize(void) {
               OYAMA_VAULT_OK,
           "normalize ok");
     check(strcmp(out, "foo bar baz") == 0, "normalize result");
+    {
+        char small[4] = {'x', 'x', 'x', '\0'};
+        check(oyama_bip39_normalize("abcdef", small, sizeof(small), &err) !=
+                  OYAMA_VAULT_OK,
+              "small normalize buffer is rejected");
+        check(small[0] == '\0', "failed normalize clears the output");
+    }
+    {
+        char alias[OYAMA_BIP39_MAX_LEN];
+        snprintf(alias, sizeof(alias), "  Foo  BAR  baz ");
+        check(oyama_bip39_normalize(alias, alias, sizeof(alias), &err) ==
+                  OYAMA_VAULT_OK,
+              "in-place normalize succeeds");
+        check(strcmp(alias, "foo bar baz") == 0,
+              "in-place normalize keeps the phrase");
+    }
+    {
+        char stale[16];
+        snprintf(stale, sizeof(stale), "secret phrase");
+        check(oyama_bip39_normalize(NULL, stale, sizeof(stale), &err) !=
+                  OYAMA_VAULT_OK,
+              "NULL input is rejected");
+        check(stale[0] == '\0', "invalid argument clears the output");
+    }
 }
 
 int main(void) {

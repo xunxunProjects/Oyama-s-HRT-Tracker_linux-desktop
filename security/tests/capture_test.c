@@ -32,6 +32,7 @@ static void cb(const char *tool, int pid, void *user_data) {
 
 static int make_fake_proc(const char *root) {
     char path[4096];
+    char target[4096];
     FILE *f;
     snprintf(path, sizeof(path), "%s", root);
     mkdir(path, 0755);
@@ -40,8 +41,16 @@ static int make_fake_proc(const char *root) {
     snprintf(path, sizeof(path), "%s/1234/comm", root);
     f = fopen(path, "w");
     if (f == NULL) return -1;
-    fputs("gnome-screenshot\n", f);
+    /* The kernel truncates comm to 15 bytes; the exe name is complete. */
+    fputs("gnome-screensho\n", f);
     fclose(f);
+
+    snprintf(target, sizeof(target), "%s/gnome-screenshot", root);
+    f = fopen(target, "w");
+    if (f == NULL) return -1;
+    fclose(f);
+    snprintf(path, sizeof(path), "%s/1234/exe", root);
+    if (symlink(target, path) != 0) return -1;
 
     /* non-matching process */
     snprintf(path, sizeof(path), "%s/5678", root);
@@ -56,6 +65,10 @@ static int make_fake_proc(const char *root) {
 
 static void cleanup_fake(const char *root) {
     char path[4096];
+    snprintf(path, sizeof(path), "%s/1234/exe", root);
+    remove(path);
+    snprintf(path, sizeof(path), "%s/gnome-screenshot", root);
+    remove(path);
     snprintf(path, sizeof(path), "%s/1234/comm", root);
     remove(path);
     snprintf(path, sizeof(path), "%s/1234", root);
@@ -104,6 +117,19 @@ int main(void) {
             check(strcmp(got_tool, "gnome-screenshot") == 0,
                   "tool name is gnome-screenshot");
             check(got_pid == 1234, "pid is 1234");
+
+            /* A long-lived tool keeps the guard reporting. */
+            got_callback = 0;
+            got_tool[0] = '\0';
+            got_pid = 0;
+            for (i = 0; i < 200 && !got_callback; ++i) {
+                usleep(10000);
+            }
+            check(got_callback == 1,
+                  "callback repeats while the tool remains");
+            check(strcmp(got_tool, "gnome-screenshot") == 0,
+                  "heartbeat tool name is gnome-screenshot");
+            check(got_pid == 1234, "heartbeat pid is 1234");
             oyama_capture_guard_stop(g);
             oyama_capture_guard_destroy(g);
         }
@@ -122,6 +148,26 @@ int main(void) {
             check(got_pid == 99, "inject pid");
             oyama_capture_guard_destroy(g);
         }
+    }
+
+    /* Test 4: invalid create reports a typed error and clears the output. */
+    {
+        oyama_capture_guard *g = (oyama_capture_guard *)&got_pid;
+        oyama_error err;
+        int rc;
+        memset(&err, 0, sizeof err);
+        rc = oyama_capture_guard_create(&g, NULL, NULL, &err);
+        check(rc != OYAMA_VAULT_OK, "create rejects a NULL callback");
+        check(g == NULL, "failed create clears the output pointer");
+        check(err.code == rc, "failed create fills the error code");
+        check(err.message[0] != '\0', "failed create fills the error message");
+
+        memset(&err, 0, sizeof err);
+        rc = oyama_capture_guard_create(NULL, NULL, cb, &err);
+        check(rc == OYAMA_VAULT_ERR_INVALID_ARGUMENT,
+              "create rejects a NULL output pointer");
+        check(err.code == rc, "NULL output fills the error code");
+        check(err.message[0] != '\0', "NULL output fills the error message");
     }
 
     /* Test 3: repeated start/stop no crash */

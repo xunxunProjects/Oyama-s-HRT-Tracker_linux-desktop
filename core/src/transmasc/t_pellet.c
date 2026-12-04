@@ -47,14 +47,20 @@ static void resolve_params(const oyama_pk_dose *event, int birth_year,
         oyama_pk_age_clearance_multiplier(OYAMA_PK_HORMONE_T, birth_year, event->time_h);
     const double F = bioavailability(event->route, event->ester, &event->extras, params);
 
-    double rate = 0.0;
+    double rate_ug_per_day = 0.0;
     if (event->extras.has_release_rate_ug_per_day &&
         isfinite(event->extras.release_rate_ug_per_day) &&
         event->extras.release_rate_ug_per_day > 0.0) {
-        rate = (event->extras.release_rate_ug_per_day / 24.0 / 1000.0) * F;
+        rate_ug_per_day = event->extras.release_rate_ug_per_day;
     } else {
-        rate = 0.05 * F;
+        rate_ug_per_day =
+            event->dose_mg * 1000.0 * OYAMA_PK_PELLET_FRACTION_PER_DAY;
     }
+    /* Upstream keeps a 0.05*F fallback when the dose-derived rate is zero. */
+    const double rate =
+        rate_ug_per_day > 0.0
+            ? (rate_ug_per_day / 24.0 / 1000.0) * F
+            : 0.05 * F;
 
     memset(o, 0, sizeof *o);
     o->k3 = t_k3;

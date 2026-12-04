@@ -1,3 +1,4 @@
+#include "oyama/storage/backup.h"
 #include "oyama/storage/connection.h"
 #include "oyama/storage/legacy_migration.h"
 #include "oyama/storage/uuid.h"
@@ -205,7 +206,7 @@ int main() {
         check(tombstones.size() == 1, "one tombstone imported");
         if (tombstones.size() == 1) {
             const Tombstone decoded = decode_tombstone(tombstones[0].payload);
-            check(decoded.kind == "dose_events" &&
+            check(decoded.kind == "events" &&
                       decoded.record_id == kDeletedRecordId &&
                       decoded.deleted_at == 150,
                   "tombstone projection");
@@ -213,12 +214,17 @@ int main() {
                   "tombstone envelope stamp");
             check(is_uuid(tombstones[0].id), "tombstone vault id is a UUID");
             const json expected = {
-                {"kind", "dose_events"},
+                {"kind", "events"},
                 {"recordId", kDeletedRecordId},
                 {"deletedAt", 150},
             };
             check(tombstones[0].payload == expected.dump(2, ' ', false),
                   "tombstone canonical payload");
+            const auto exported = export_backup_json(vault, 1000);
+            const auto exported_root = json::parse(exported);
+            check(exported_root["modes"]["transfem"]["deletions"].contains(
+                      "events"),
+                  "legacy tombstone exports under deletions.events");
         }
 
         vault.clear();

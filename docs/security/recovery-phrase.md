@@ -6,9 +6,9 @@ from the BIP39 English wordlist.
 
 ## What it is
 
-- 24 words = 256 bits of entropy. The phrase is generated from the operating
-  system CSPRNG (`getrandom(2)` on Linux, `arc4random_buf` on the BSDs, with a
-  `/dev/urandom` fallback). It never falls back to `rand()` or time.
+- 24 words = 256 bits of entropy. The phrase is generated from the Linux
+  `getrandom(2)` CSPRNG, with a `/dev/urandom` fallback. It never falls back to
+  `rand()` or time.
 - An 8-bit checksum (the first byte of SHA-256 over the entropy) is appended,
   giving 264 bits total, split into 24 groups of 11 bits, each mapping to one
   word in the 2048-word list.

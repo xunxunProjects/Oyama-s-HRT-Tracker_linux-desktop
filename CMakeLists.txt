@@ -2,15 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 
 project(oyama_hrt_linux_desktop
     VERSION 0.6.0
-    DESCRIPTION "Oyama's HRT Tracker - Linux/BSD desktop"
+    DESCRIPTION "Oyama's HRT Tracker - Linux desktop"
     LANGUAGES C CXX)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
-    message(STATUS "OpenBSD native build: Qt 6 and libpq come from packages")
-    # OpenBSD's base clang does not search /usr/local/include by default.
-    # pkg_add installs Qt, libsodium, and nlohmann/json headers there.
-    include_directories(SYSTEM /usr/local/include)
-endif()
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -28,6 +21,7 @@ find_package(PostgreSQL 14 REQUIRED)
 find_package(nlohmann_json 3.11 REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+find_package(Python3 COMPONENTS Interpreter QUIET)
 include(GNUInstallDirs)
 
 set(OYAMA_SECURITY_PROFILE "standard" CACHE STRING
@@ -102,6 +96,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oyama_security PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+find_package(X11 QUIET)
+
 add_library(oyama_security_full STATIC
     security/src/panic.c
     security/src/panic_null.c
@@ -117,6 +113,10 @@ target_include_directories(oyama_security_full
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(oyama_security_full
     PUBLIC oyama_security PkgConfig::SODIUM)
+if(X11_FOUND)
+    target_compile_definitions(oyama_security_full PRIVATE OYAMA_PANIC_X11=1)
+    target_link_libraries(oyama_security_full PUBLIC X11::X11 pthread)
+endif()
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oyama_security_full PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -184,41 +184,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(oyama_storage PRIVATE -Wall -Wextra -Wpedantic -fpermissive)
     target_compile_options(oyama_storage PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/include/oyama/compat/all.h)
 endif()
-
-add_library(storage_cxx11_compile OBJECT
-    storage/src/app_config.cpp
-    storage/src/backup.cpp
-    storage/src/backup_crypto.cpp
-    storage/src/connection.cpp
-    storage/src/database.cpp
-    storage/src/error.cpp
-    storage/src/legacy_migration.cpp
-    storage/src/legacy_promotion.cpp
-    storage/src/local_cluster.cpp
-    storage/src/migration.cpp
-    storage/src/passphrase.cpp
-    storage/src/passphrase_wordlist.cpp
-    storage/src/types.cpp
-    storage/src/uuid.cpp
-    storage/src/vault_codec.cpp
-    storage/src/vault_store.cpp
-    storage/src/vault_dose_event_repository.cpp
-    storage/src/vault_json_record_repository.cpp
-    storage/src/vault_lab_result_repository.cpp
-    storage/src/vault_preferences_repository.cpp
-    storage/src/vault_settings_repository.cpp
-    storage/src/vault_tombstone_repository.cpp)
-target_include_directories(storage_cxx11_compile PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/storage/include)
-target_link_libraries(storage_cxx11_compile PRIVATE
-    nlohmann_json::nlohmann_json
-    PkgConfig::SODIUM
-    PostgreSQL::PostgreSQL)
-target_compile_options(storage_cxx11_compile PRIVATE
-    -std=c++11 -pedantic-errors -Wall -Wextra -Wpedantic
-    -Wno-changes-meaning
-    -include ${CMAKE_CURRENT_SOURCE_DIR}/include/oyama/compat/all.h)
 
 add_executable(oyama-hrt-cli cli/main.cpp cli/process_hardening.cpp)
 target_include_directories(oyama-hrt-cli PRIVATE
@@ -364,6 +329,9 @@ if(OYAMA_BUILD_QT_SHELL)
             app/qml/LanguageSettings.qml
             app/qml/AppearanceSettings.qml
             app/qml/DisclaimerPage.qml
+            app/qml/ExportPage.qml
+            app/qml/ImportPage.qml
+            app/qml/LabPage.qml
             app/qml/DoseForm.qml
             app/qml/DateTimePicker.qml
             app/qml/HormoneChart.qml
@@ -427,34 +395,6 @@ if(OYAMA_BUILD_QT_SHELL)
         endif()
         install(TARGETS oyama-hrt-app RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-        add_library(app_cxx11_compile OBJECT
-            cli/main.cpp
-            cli/process_hardening.cpp
-            app/src/main.cpp
-            app/src/app_controller.cpp
-            app/src/legacy_migration_worker.cpp
-            app/src/ui_preferences.cpp)
-        target_include_directories(app_cxx11_compile PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/storage/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/app/src)
-        target_link_libraries(app_cxx11_compile PRIVATE
-            oyama_storage
-            oyama_pk
-            nlohmann_json::nlohmann_json
-            PkgConfig::SODIUM
-            Qt6::Core
-            Qt6::Qml
-            Qt6::Quick
-            Qt6::QuickControls2)
-        target_compile_options(app_cxx11_compile PRIVATE
-            -std=c++17 -pedantic-errors -Wall -Wextra -Wpedantic
-            -Wno-changes-meaning
-            -include ${CMAKE_CURRENT_SOURCE_DIR}/include/oyama/compat/all.h)
-        target_compile_definitions(app_cxx11_compile PRIVATE
-            OYAMA_APP_VERSION="0.6.0"
-            OYAMA_DEFAULT_MIGRATIONS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/storage/migrations"
-            OYAMA_INSTALL_MIGRATIONS_DIR="${CMAKE_INSTALL_FULL_DATADIR}/oyama-hrt/migrations")
         install(FILES app/assets/oyama-hrt.desktop
             DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
         install(FILES app/assets/oyama-hrt.metainfo.xml
@@ -506,8 +446,23 @@ if(BUILD_TESTING)
     target_link_libraries(pk_smoke_test PRIVATE oyama_pk)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pk_smoke_test PRIVATE -Wall -Wextra -Wpedantic)
+        target_link_options(pk_smoke_test PRIVATE -Wl,--wrap=malloc)
     endif()
     add_test(NAME pk_smoke_test COMMAND pk_smoke_test)
+
+    add_executable(pk_api_header_c_test core/tests/pk_api_header_test.c)
+    target_link_libraries(pk_api_header_c_test PRIVATE oyama_pk)
+    add_test(NAME pk_api_header_c_test COMMAND pk_api_header_c_test)
+
+    add_executable(pk_api_header_cpp_test core/tests/pk_api_header_test.cpp)
+    target_link_libraries(pk_api_header_cpp_test PRIVATE oyama_pk)
+    add_test(NAME pk_api_header_cpp_test COMMAND pk_api_header_cpp_test)
+
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME pk_compare_test
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/compare/compare_test.py)
+    endif()
 
     add_executable(process_hardening_test
         cli/process_hardening_test.cpp
@@ -541,6 +496,9 @@ if(BUILD_TESTING)
     target_include_directories(panic_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(panic_test PRIVATE oyama_security oyama_security_full)
+    if(X11_FOUND)
+        target_compile_definitions(panic_test PRIVATE OYAMA_PANIC_X11=1)
+    endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(panic_test PRIVATE -Wall -Wextra -Wpedantic)
     endif()
@@ -681,7 +639,14 @@ if(BUILD_TESTING)
 
     add_executable(compat_test storage/tests/compat_test.cpp)
     target_include_directories(compat_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(compat_test PRIVATE -std=c++11 -pedantic-errors -Wno-changes-meaning)
+    target_compile_options(compat_test PRIVATE -pedantic-errors)
+
+    add_executable(export_attributes_test security/tests/export_attributes_test.cpp)
+    target_include_directories(export_attributes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(export_attributes_test PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-error=cpp)
+    endif()
+    add_test(NAME export_attributes_test COMMAND export_attributes_test)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(compat_test PRIVATE -Wall -Wextra -Wpedantic)
     endif()

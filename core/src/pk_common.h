@@ -33,18 +33,18 @@ double oyama_pk_common_one_comp_amount(double tau, double dose_mg,
                                        const pk_params *p);
 double oyama_pk_common_cpa_wslow(void);
 
-void oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
-                                         double *remove_time);
+int oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
+                                        double *remove_time);
 double oyama_pk_common_patch_wear_h(size_t index, const oyama_pk_dose *events,
                                     const double *remove_time);
 
 double oyama_pk_common_max_lifetime_h(const pk_params *p, double wear_h,
                                       int is_patch);
 
-#endif /* OYAMA_PK_COMMON_H */
-
-void oyama_pk_common_sort_events_by_time(size_t *order, size_t n,
-                                         const oyama_pk_dose *events);
+int oyama_pk_common_sort_events_by_time(size_t *order, size_t n,
+                                        const oyama_pk_dose *events);
 
 void oyama_pk_resolve_params(const oyama_pk_dose *event, int birth_year,
                             const oyama_pk_params *params, pk_params *out);
+
+#endif /* OYAMA_PK_COMMON_H */

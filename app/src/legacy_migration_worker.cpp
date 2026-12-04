@@ -36,19 +36,23 @@ using oyama::storage::VaultStore;
 oyama::fs::path migrations_dir() {
     if (const char* value = std::getenv("OYAMA_MIGRATIONS_DIR");
         value != nullptr && *value != '\0') {
-        return value;
+        const oyama::fs::path path(value);
+        if (!path.is_absolute()) {
+            throw std::runtime_error(
+                "OYAMA_MIGRATIONS_DIR must be an absolute path");
+        }
+        return path;
     }
-#ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
-    if (oyama::fs::is_directory(OYAMA_DEFAULT_MIGRATIONS_DIR)) {
-        return OYAMA_DEFAULT_MIGRATIONS_DIR;
-    }
-#endif
 #ifdef OYAMA_INSTALL_MIGRATIONS_DIR
     if (oyama::fs::is_directory(OYAMA_INSTALL_MIGRATIONS_DIR)) {
         return OYAMA_INSTALL_MIGRATIONS_DIR;
     }
 #endif
-    return "storage/migrations";
+#ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
+    return OYAMA_DEFAULT_MIGRATIONS_DIR;
+#else
+    return oyama::fs::path();
+#endif
 }
 
 ConnectionConfig cluster_connection(const LocalCluster& cluster,

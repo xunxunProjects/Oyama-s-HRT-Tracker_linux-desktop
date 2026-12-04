@@ -1,6 +1,6 @@
 # Security Policy
 
-Oyama's HRT Tracker for Linux and BSD stores health information. We take
+Oyama's HRT Tracker for Linux stores health information. We take
 security reports seriously and are grateful for every report, including
 low-risk hardening findings and documentation problems.
 
@@ -73,8 +73,8 @@ In scope:
 - the CLI, including phrase input, backup handling, and `db migrate-vault`;
 - the Qt/QML application, vault gate, setup/unlock/lock flow, idle lock, and
   managed PostgreSQL lifecycle;
-- the full-profile panic lock, capture guard, key protocol, and `oyama-keyd`
-  reference implementation;
+- the panic lock and memory wipe, the full-profile X11 global panic hotkey,
+  capture guard, key protocol, and the non-functional `oyama-keyd` stub;
 - local PostgreSQL configuration written by the application, file modes, Unix
   socket handling, and migration files;
 - documentation that could lead a user into an unsafe setup.
@@ -104,11 +104,14 @@ entropy; existing vaults keep their original phrase. The phrase is never
 written by the application, logged, passed in argv, or offered through a
 clipboard without a warning.
 
-The `full` profile adds a panic lock, a best-effort capture guard, and a
-reference Xen key-guest deployment (`oyama-keyd`). These are defence-in-depth
-features with documented limits: the capture guard is best-effort, memory
-wiping cannot reach every copy, and dom0 can read guest memory unless a
-confidential-computing technology is active. See
+The in-app panic action (`Ctrl+Alt+Escape` while the application has focus) and
+the vault lock are available in every profile. The `full` profile adds the X11
+global panic hotkey, a best-effort capture guard, and a non-functional
+key-isolation stub (`oyama-keyd` and the vchan transport). The stub does not
+isolate any key and must not be deployed as a security control. These are
+defence-in-depth features with documented limits: the capture guard is
+best-effort, memory wiping cannot reach every copy, and dom0 can read guest
+memory unless a confidential-computing technology is active. See
 [`docs/security/profiles.md`](docs/security/profiles.md),
 [`docs/security/panic.md`](docs/security/panic.md),
 [`docs/security/capture-guard.md`](docs/security/capture-guard.md), and

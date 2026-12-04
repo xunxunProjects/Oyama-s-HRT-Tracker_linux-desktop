@@ -242,8 +242,20 @@ std::vector<Tombstone> read_tombstones(Connection& source) {
         "ORDER BY kind, record_id");
     std::vector<Tombstone> tombstones;
     tombstones.reserve(static_cast<std::size_t>(result.rows()));
+    const auto normalize_kind = [](const std::string& kind) {
+        if (kind == "dose_events") {
+            return std::string("events");
+        }
+        if (kind == "lab_results") {
+            return std::string("labResults");
+        }
+        if (kind == "dose_templates") {
+            return std::string("doseTemplates");
+        }
+        return kind;
+    };
     for (int row = 0; row < result.rows(); ++row) {
-        tombstones.push_back(Tombstone{result.text(row, 0),
+        tombstones.push_back(Tombstone{normalize_kind(result.text(row, 0)),
                                        result.text(row, 1),
                                        result.integer(row, 2)});
     }
@@ -605,7 +617,7 @@ std::string hash_projections(std::vector<Projection> projections) {
 LegacyMigrationError::LegacyMigrationError(std::string kind, std::string id,
                                            std::string field,
                                            std::string message)
-    : std::runtime_error(
+    : Error(
           (kind.empty() ? std::string("legacy record") : kind) +
           (id.empty() ? std::string() : " " + id) + " field " + field + ": " +
           message),

@@ -547,8 +547,6 @@ std::string postgres_install_hint() {
         "  Fedora/RHEL:    sudo dnf install postgresql-server\n"
         "  Arch:           sudo pacman -S postgresql\n"
         "  Gentoo:         sudo emerge dev-db/postgresql\n"
-        "  FreeBSD:        sudo pkg install postgresql18-server\n"
-        "  OpenBSD:        doas pkg_add postgresql-server\n"
         "Oyama does not install PostgreSQL automatically.";
 }
 

@@ -39,9 +39,9 @@ Read them with `man oyama-hrt-cli` and `man oyama-hrt-app`, or with
 | --- | --- |
 | [`security/profiles.md`](security/profiles.md) | `off`, `standard`, and `full` profiles; compiler hardening; `version --verbose` |
 | [`security/recovery-phrase.md`](security/recovery-phrase.md) | 24-word BIP39 phrase generation, checksum, validation, and limits |
-| [`security/panic.md`](security/panic.md) | Full-profile panic lock, memory wiping, and gray lock screen |
+| [`security/panic.md`](security/panic.md) | In-app panic lock (every profile), the full-profile X11 global hotkey, memory wiping, and gray lock screen |
 | [`security/capture-guard.md`](security/capture-guard.md) | Best-effort screenshot detection, overlay, and limits |
-| [`security/key-isolation.md`](security/key-isolation.md) | `oyama-keyd`, the Xen key guest, and the versioned wire protocol |
+| [`security/key-isolation.md`](security/key-isolation.md) | Non-functional `oyama-keyd`/vchan stub, the intended Xen design, and the wire-protocol codec |
 | [`security/vulnerability-report-template.md`](security/vulnerability-report-template.md) | Structured private vulnerability report template |
 
 The canonical policy, supported versions, scope, threat model, and safe-harbour
@@ -86,14 +86,11 @@ not vulnerability reports; see [`SUPPORT.md`](SUPPORT.md).
   — ten SHA-512 entries: nine archives and the source tarball.
 - [`RELEASE-NOTES-0.6.0.md`](https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/releases/download/v0.6.0/RELEASE-NOTES-0.6.0.md)
   — the release announcement.
-- [`NOTICE-NetBSD.md`](https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/releases/download/v0.6.0/NOTICE-NetBSD.md)
-  — why NetBSD is not built for 0.6.0.
 - [Verification](https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/wiki/Verification)
   — wiki version of the checksum, signature, fingerprint, and release-bundle
   instructions.
 - [Release Notes](https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/wiki/Release-Notes)
-  — 0.6.0 changes, the six merged security pull requests, and the NetBSD
-  notice.
+  — 0.6.0 changes and the six merged security pull requests.
 
 ## GitHub wiki
 
@@ -104,7 +101,7 @@ The wiki is the canonical user-facing documentation:
 It covers installation, building, CLI reference, usage, user guide, security,
 security reporting, security research, verification, troubleshooting, FAQ,
 support, release notes, recent updates, architecture, storage schema, backup
-format, dependencies, testing, development, AI contributions, and NetBSD.
+format, dependencies, testing, development, and AI contributions.
 
 ## Documentation rules for contributors
 

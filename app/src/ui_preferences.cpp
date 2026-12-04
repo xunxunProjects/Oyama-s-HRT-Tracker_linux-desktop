@@ -34,11 +34,6 @@ UiPreferences::UiPreferences(QObject* parent) : QObject(parent) {
     }
     theme_ = validTheme(theme) ? theme : QStringLiteral("light");
 
-    const QString mode = QSettings().value("ui/mode").toString();
-    if (mode == "transfem" || mode == "transmasc") {
-        mode_ = mode;
-    }
-
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
         app->setFont(QFont(fontFamily(), 11));
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
@@ -82,17 +77,6 @@ bool UiPreferences::systemDark() const {
 #endif
     }
     return false;
-}
-
-QString UiPreferences::mode() const { return mode_; }
-
-void UiPreferences::setMode(const QString& mode) {
-    if ((mode != "transfem" && mode != "transmasc") || mode == mode_) {
-        return;
-    }
-    mode_ = mode;
-    QSettings().setValue("ui/mode", mode);
-    emit modeChanged();
 }
 
 bool UiPreferences::rtl() const { return language_ == "fa"; }

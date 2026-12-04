@@ -1,3 +1,8 @@
+> **Historical document.** BSD support was removed on 2026-12-04; Linux is the
+> only supported platform. Any test-VM accounts or plaintext credentials in
+> this document are historical: do not reuse them, and rotate any account that
+> ever used them.
+
 # Security Hardening Roadmap — Projects 0/A/V/B/C/D
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use

@@ -49,11 +49,15 @@ Application data directory, including the default managed cluster at
 .IR pgdata .
 .SH SECURITY
 The application locks the vault after 15 minutes of inactivity and on quit,
-zeroing the in-memory data encryption key. The
+zeroing the in-memory data encryption key. The in-app
+.B Ctrl+Alt+Escape
+panic action is available in every security profile. The
 .I full
-security profile adds a panic lock, a best-effort capture guard, and the
+security profile adds the X11 global panic hotkey when the session provides it,
+a best-effort capture guard, and a non-functional
 .BR oyama-keyd
-reference key-isolation deployment. These features have documented limits; see
+key-isolation stub that must not be deployed as a security control. These
+features have documented limits; see
 .IR docs/security/ .
 .SH SUPPORT
 Support is self-service.

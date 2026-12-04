@@ -80,6 +80,19 @@ void test_settings() {
     check(!empty_decoded.body_weight_kg.has_value(), "empty weight");
     check(!empty_decoded.birth_year.has_value(), "empty birth year");
     check(!empty_decoded.pk_params_json.has_value(), "empty pk params");
+
+    Settings zero_stamp = settings;
+    zero_stamp.weight_updated_at = 0;
+    zero_stamp.birth_year_updated_at = 0;
+    zero_stamp.pk_params_updated_at = 0;
+    const auto zero_text =
+        oyama::storage::encode_settings(zero_stamp);
+    check(zero_text.find("weightUpdatedAt") == std::string::npos,
+          "zero weight stamp is omitted");
+    check(zero_text.find("birthYearUpdatedAt") == std::string::npos,
+          "zero birth stamp is omitted");
+    check(zero_text.find("pkParamsUpdatedAt") == std::string::npos,
+          "zero pk stamp is omitted");
 }
 
 void test_dose() {
@@ -114,6 +127,46 @@ void test_dose() {
                              oyama::nullopt, dose.created_at}))
                .updated_at.has_value(),
           "missing dose stamp stays missing");
+
+    DoseEvent uppercase = dose;
+    uppercase.id = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+    const auto uppercase_decoded = oyama::storage::decode_dose_event(
+        oyama::storage::encode_dose_event(uppercase));
+    check(uppercase_decoded.id == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "codec canonicalizes an uppercase UUID");
+
+    DoseEvent zero_stamp = dose;
+    zero_stamp.updated_at = 0;
+    const auto zero_encoded =
+        oyama::storage::encode_dose_event(zero_stamp);
+    check(zero_encoded.find("\"updatedAt\"") == std::string::npos,
+          "zero updatedAt is omitted");
+    check(!oyama::storage::decode_dose_event(zero_encoded)
+               .updated_at.has_value(),
+          "zero updatedAt round-trips as absent");
+
+    DoseEvent negative_created = dose;
+    negative_created.created_at = -1;
+    check(throws_field(
+              [&] { (void)oyama::storage::encode_dose_event(negative_created); },
+              "createdAt"),
+          "negative createdAt is rejected");
+
+    DoseEvent deep = dose;
+    deep.extras_json = R"({"x":)" + std::string(200, '[') +
+                       std::string(200, ']') + "}";
+    check(throws_field(
+              [&] { (void)oyama::storage::encode_dose_event(deep); },
+              "payload"),
+          "deep extras are rejected");
+
+    DoseEvent huge = dose;
+    huge.extras_json = R"({"x":")" +
+                       std::string(1024U * 1024U + 1U, 'a') + R"("})";
+    check(throws_field(
+              [&] { (void)oyama::storage::encode_dose_event(huge); },
+              "payload"),
+          "oversized extras are rejected");
 
     check(throws_field(
               [] {
@@ -250,6 +303,18 @@ void test_json_records() {
               },
               "route"),
           "json record invalid route rejected");
+
+    JsonRecord missing_created{
+        id, Mode::Transfem,
+        R"({"name":"weekly","route":"injection","ester":"EV","doseMG":2.0,"extras":{}})",
+        42};
+    check(throws_field(
+              [&] {
+                  (void)oyama::storage::encode_json_record(
+                      missing_created, JsonRecordKind::DoseTemplate);
+              },
+              "createdAt"),
+          "missing template createdAt rejected");
 }
 
 }  // namespace

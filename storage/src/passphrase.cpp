@@ -1,5 +1,7 @@
 #include "oyama/storage/passphrase.h"
 
+#include "oyama/storage/secret.h"
+
 #include <sodium.h>
 
 #include <algorithm>
@@ -64,13 +66,16 @@ std::string Passphrase::join(const std::vector<std::string>& words) {
 }
 
 std::string Passphrase::normalize(oyama::string_view phrase) {
-    const auto words = split_words(phrase);
+    auto words = split_words(phrase);
     std::string normalized;
     for (const auto& word : words) {
         if (!normalized.empty()) {
             normalized.push_back(' ');
         }
         normalized += word;
+    }
+    for (auto& word : words) {
+        wipe_string(word);
     }
     return normalized;
 }
@@ -104,12 +109,23 @@ bool Passphrase::verify_challenge(
     if (positions.empty() || positions.size() != answers.size()) {
         return false;
     }
-    const auto words = split_words(phrase);
+    auto words = split_words(phrase);
+    struct WordsGuard {
+        std::vector<std::string>& words;
+        ~WordsGuard() {
+            for (auto& word : words) {
+                wipe_string(word);
+            }
+        }
+    } guard{words};
     for (std::size_t i = 0; i < positions.size(); ++i) {
         if (positions[i] >= words.size()) {
             return false;
         }
-        if (normalize(answers[i]) != words[positions[i]]) {
+        std::string normalized = normalize(answers[i]);
+        const bool equal = normalized == words[positions[i]];
+        wipe_string(normalized);
+        if (!equal) {
             return false;
         }
     }

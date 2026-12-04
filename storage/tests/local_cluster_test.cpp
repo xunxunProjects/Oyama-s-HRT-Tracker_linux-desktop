@@ -101,13 +101,19 @@ void test_config_rejects_bad_port() {
         std::ofstream out(path);
         out << "backend=managed\nport=not-a-number\n";
     }
+    oyama::fs::permissions(path, oyama::fs::perms::owner_read |
+                                    oyama::fs::perms::owner_write);
     bool rejected = false;
+    std::string message;
     try {
         (void)oyama::storage::load_app_config(path);
-    } catch (const oyama::storage::Error&) {
+    } catch (const oyama::storage::Error& error) {
         rejected = true;
+        message = error.what();
     }
     check(rejected, "malformed config is rejected");
+    check(message.find("invalid port") != std::string::npos,
+          "malformed config is rejected for its port");
     oyama::fs::remove_all(dir);
 }
 

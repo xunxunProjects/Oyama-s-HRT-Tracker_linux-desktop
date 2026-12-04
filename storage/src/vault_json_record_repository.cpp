@@ -1,5 +1,6 @@
 #include "oyama/storage/vault_json_record_repository.h"
 
+#include "oyama/storage/uuid.h"
 #include "oyama/storage/vault_codec.h"
 #include "oyama/storage/vault_store.h"
 
@@ -51,7 +52,11 @@ std::vector<JsonRecord> VaultJsonRecordRepository::list(Mode mode) {
 }
 
 oyama::optional<JsonRecord> VaultJsonRecordRepository::get(oyama::string_view id) {
-    const auto stored = vault_.get(id);
+    const std::string canonical = canonical_uuid(id);
+    if (canonical.empty()) {
+        return oyama::nullopt;
+    }
+    const auto stored = vault_.get(canonical);
     if (!stored.has_value()) {
         return oyama::nullopt;
     }
@@ -60,28 +65,33 @@ oyama::optional<JsonRecord> VaultJsonRecordRepository::get(oyama::string_view id
                          "json record kind does not match its row");
     }
     auto decoded = decode_json_record(stored->payload, kind_);
-    if (decoded.id != id) {
-        throw VaultCodecError("json_record", std::string(id), "id",
+    if (decoded.id != canonical) {
+        throw VaultCodecError("json_record", canonical, "id",
                               "does not match the requested record");
     }
     return decoded;
 }
 
 void VaultJsonRecordRepository::upsert(const JsonRecord& record) {
+    const std::string id = canonical_uuid(record.id);
     const auto stamp =
         record.updated_at.has_value() && *record.updated_at > 0
             ? static_cast<std::uint64_t>(*record.updated_at)
             : std::uint64_t{0};
-    vault_.put(VaultRecord{record.id, vault_kind_, stamp,
+    vault_.put(VaultRecord{id, vault_kind_, stamp,
                            encode_json_record(record, kind_)});
 }
 
 bool VaultJsonRecordRepository::remove(oyama::string_view id) {
-    const auto stored = vault_.get(id);
+    const std::string canonical = canonical_uuid(id);
+    if (canonical.empty()) {
+        return false;
+    }
+    const auto stored = vault_.get(canonical);
     if (!stored.has_value() || stored->kind != vault_kind_) {
         return false;
     }
-    return vault_.remove(id);
+    return vault_.remove(canonical);
 }
 
 } }  // namespace oyama::storage

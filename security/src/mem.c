@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,11 +28,22 @@ void oyama_secure_zero(void *ptr, size_t len) {
 
 void *oyama_secure_alloc(size_t len) {
     size_t total;
+    size_t page;
     void *ptr;
     if (len == 0) {
         return NULL;
     }
-    total = len + (size_t)sysconf(_SC_PAGESIZE);
+    {
+        const long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0) {
+            return NULL;
+        }
+        page = (size_t)page_size;
+    }
+    if (len > SIZE_MAX - page) {
+        return NULL;
+    }
+    total = len + page;
     ptr = mmap(NULL, total, PROT_READ | PROT_WRITE,
                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ptr == MAP_FAILED) {
@@ -51,7 +63,14 @@ void oyama_secure_free(void *ptr, size_t len) {
     if (ptr == NULL) {
         return;
     }
-    page = (size_t)sysconf(_SC_PAGESIZE);
+    {
+        const long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0 || (size_t)page_size > SIZE_MAX - len) {
+            oyama_secure_zero(ptr, len);
+            return;
+        }
+        page = (size_t)page_size;
+    }
     total = len + page;
     oyama_secure_zero(ptr, len);
     munlock(ptr, len);

@@ -2,6 +2,7 @@
 #include <oyama/compat/all.h>
 
 #include "connection.h"
+#include "error.h"
 #include "types.h"
 #include "vault_store.h"
 
@@ -38,7 +39,7 @@ struct LegacyImportResult {
     std::string target_sha256;
 };
 
-class LegacyMigrationError : public std::runtime_error {
+class LegacyMigrationError : public Error {
 public:
     LegacyMigrationError(std::string kind, std::string id, std::string field,
                          std::string message);

@@ -1,6 +1,7 @@
 #pragma once
 #include <oyama/compat/all.h>
 
+#include "error.h"
 #include "types.h"
 
 #include <stdexcept>
@@ -10,7 +11,7 @@
 
 namespace oyama { namespace storage {
 
-class VaultCodecError : public std::runtime_error {
+class VaultCodecError : public Error {
 public:
     VaultCodecError(std::string kind, std::string id, std::string field,
                     const std::string& message);

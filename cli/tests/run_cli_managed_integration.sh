@@ -68,7 +68,7 @@ grep -q $'running\tyes' <<<"$status_output"
 
 phrase="correct horse battery staple"
 printf '%s\n' "$phrase" | run_cli vault setup --phrase-stdin \
-    --kdf-ops 1 --kdf-mem 8388608 >/dev/null
+    --kdf-ops 1 --kdf-mem 8388608 --allow-weak-kdf >/dev/null
 grep -qx 'locked' <<<"$(run_cli vault status)"
 
 settings_output="$(printf '%s\n' "$phrase" | \
@@ -76,17 +76,17 @@ settings_output="$(printf '%s\n' "$phrase" | \
 grep -q $'body_weight_kg\t70' <<<"$settings_output"
 grep -q $'birth_year\t1990' <<<"$settings_output"
 
-repo_mode="$(stat -c %a "$config" 2>/dev/null || stat -f %Lp "$config")"
+repo_mode="$(stat -c %a "$config")"
 if [[ "$repo_mode" != "600" ]]; then
     echo "config file mode is $repo_mode, expected 600" >&2
     exit 1
 fi
-data_mode="$(stat -c %a "$data_dir" 2>/dev/null || stat -f %Lp "$data_dir")"
+data_mode="$(stat -c %a "$data_dir")"
 if [[ "$data_mode" != "700" ]]; then
     echo "data directory mode is $data_mode, expected 700" >&2
     exit 1
 fi
-socket_mode="$(stat -c %a "$socket_dir" 2>/dev/null || stat -f %Lp "$socket_dir")"
+socket_mode="$(stat -c %a "$socket_dir")"
 if [[ "$socket_mode" != "700" ]]; then
     echo "socket directory mode is $socket_mode, expected 700" >&2
     exit 1
@@ -96,7 +96,7 @@ if [[ ! -S "$socket_file" ]]; then
     echo "PostgreSQL socket not found: $socket_file" >&2
     exit 1
 fi
-socket_file_mode="$(stat -c %a "$socket_file" 2>/dev/null || stat -f %Lp "$socket_file")"
+socket_file_mode="$(stat -c %a "$socket_file")"
 if [[ "$socket_file_mode" != "700" ]]; then
     echo "socket file mode is $socket_file_mode, expected 700" >&2
     exit 1
