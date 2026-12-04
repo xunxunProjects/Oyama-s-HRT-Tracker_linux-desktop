@@ -1,6 +1,6 @@
-# Oyama's HRT Tracker — Linux / BSD Desktop
+# Oyama's HRT Tracker — Linux Desktop
 
-A native Qt 6 desktop application for Linux and BSD. Local-only: no account,
+A native Qt 6 desktop application for Linux. Local-only: no account,
 no cloud, no telemetry. Health records live in a local PostgreSQL database and
 are encrypted at the application layer before they reach PostgreSQL. Data moves
 in and out through the upstream `oyama-hrt-complete-backup` format, encrypted by
@@ -35,8 +35,9 @@ Qt 6/QML shell with setup/unlock/lock gates and Overview, Add dose, History, and
 Settings screens wired to the encrypted vault and the PK model, including
 route-specific dose extras and in-place dose editing. Version 0.6.0 also ships
 `off`/`standard`/`full` security profiles, 24-word BIP39 recovery phrases,
-memory hygiene and panic lock, a best-effort capture guard, and a reference Xen
-key-isolation deployment. Labs, Plan, Supplies, Forecast, and full upstream UI
+memory hygiene, an in-app panic action, a full-profile X11 global panic hotkey,
+a best-effort full-profile capture guard, and a non-functional Xen
+key-isolation stub. Labs, Plan, Supplies, Forecast, and full upstream UI
 parity are still ahead.
 
 - Design: [`docs/superpowers/specs/2026-10-29-linux-desktop-design.md`](docs/superpowers/specs/2026-10-29-linux-desktop-design.md)
@@ -57,9 +58,8 @@ parity are still ahead.
 ## Build
 
 Requirements: CMake 3.21+, Ninja (or another CMake generator), a C99 compiler,
-a C++ compiler (the default build requests C++20; the tree keeps a C++11
-compatibility baseline and compile check), libpq 14 or newer, libsodium 1.0.18
-or newer, and nlohmann/json 3.11 or newer. PostgreSQL
+a C++20 compiler, libpq 14 or newer, libsodium 1.0.18 or newer, and
+nlohmann/json 3.11 or newer. PostgreSQL
 server 14+ is needed for the database and for the integration tests. For the
 application-managed cluster, `initdb`, `pg_ctl`, and `postgres` must be on
 `PATH` or in a directory passed with `--pg-bin-dir`/`PG_BINDIR`. The Qt shell
@@ -74,19 +74,17 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-For the short path on Linux, FreeBSD, OpenBSD, or NetBSD, use the portable wrapper:
+For the short path on Linux, use the portable wrapper:
 
 ```sh
 make            # configure + Release build in build/
 make test
 sudo make install
-make package PACKAGE=dist/oyama-hrt-netbsd-amd64.tar.gz
+make package PACKAGE=dist/oyama-hrt-linux-amd64.tar.gz
 ```
 
-The package names and platform-specific notes are in
-[`docs/dependencies.md`](docs/dependencies.md). OpenBSD and NetBSD are native
-build targets; their binaries are not interchangeable with the Linux or
-FreeBSD builds.
+The package names and Linux notes are in
+[`docs/dependencies.md`](docs/dependencies.md).
 
 The PK test binary is `build/pk_smoke_test`; the comparison dumper is
 `build/oyama_pk_dump` (see `tools/compare/README.md`). Storage tests include
@@ -111,9 +109,12 @@ To install the CLI and its migrations:
 cmake --install build --prefix /usr/local
 ```
 
-The CLI looks for migrations in `OYAMA_MIGRATIONS_DIR`, then in the source
-tree, then in `<prefix>/share/oyama-hrt/migrations`. Override the location with
-`--migrations DIR` when running from a relocated install.
+The CLI looks for migrations in `OYAMA_MIGRATIONS_DIR`, then in
+`<prefix>/share/oyama-hrt/migrations` when it exists, then in the source-tree
+path recorded at build time. `OYAMA_MIGRATIONS_DIR` and `--migrations` must be
+absolute paths. The directory must be a real directory (not a symlink), owned
+by you or root, and must not be writable by group or others. Override the
+location with `--migrations DIR` when running from a relocated install.
 
 ## Build profiles
 
@@ -123,8 +124,9 @@ The build supports three security profiles selected with
 - `off` — debug profile; disables the extra security modules but still uses the
   vault.
 - `standard` — default for ordinary users.
-- `full` — secure release; enables capture guard, panic lock, and key isolation,
-  and is the only profile that ships `oyama-keyd`.
+- `full` — secure release; enables the X11 global panic hotkey, capture guard,
+  and the non-functional key-isolation stub, and is the only profile that ships
+  `oyama-keyd`.
 
 Qt 6.4+ is the default for every profile; the optional
 `-DOYAMA_QT_MAJOR=5` selects the Qt 5.15.2 compatibility build. With the
@@ -338,11 +340,12 @@ guaranteed erasure.
 Version 0.6.0 is a security-focused release. The encrypted local vault first
 shipped in 0.5.0; 0.6.0 adds `off`/`standard`/`full` security profiles, pinned
 third-party sources with checksums and an offline bootstrap path, 24-word BIP39
-recovery phrases for new vaults, memory hygiene and a full-profile panic lock, a
-best-effort full-profile capture guard, and a reference Xen key-isolation
-deployment. The C99 pharmacokinetic core has been compared point-by-point with
-the upstream TypeScript model across 36 scenarios and 413,323 fields, with a
-maximum relative error of about 1.1e-15. The PostgreSQL storage layer, migration
+recovery phrases for new vaults, memory hygiene and an in-app panic action
+(the full profile adds the X11 global hotkey), a best-effort full-profile
+capture guard, and a non-functional Xen key-isolation
+stub. The C99 pharmacokinetic core has been compared point-by-point with
+the upstream TypeScript model across 62 scenarios and 594,936 fields, with a
+maximum relative error of about 1.5e-15. The PostgreSQL storage layer, migration
 runner, managed cluster lifecycle, application-level vault, legacy plaintext
 migration, encrypted backups, first-run setup, LWW/tombstone merge, and the
 CLI are implemented.
@@ -353,9 +356,9 @@ no recovery service and no back door; if the phrase is lost, the data is lost.
 Backups are encrypted by default; `--plaintext` exports the
 upstream-compatible JSON only when explicitly requested.
 
-The release publishes nine platform archives (Linux, FreeBSD, and OpenBSD
-amd64, each in `off`, `standard`, and `full`) plus a source tarball. The Qt
-6/QML shell implements the vault setup, unlock, and lock screens plus Overview,
+The 0.6.0 release published nine platform archives plus a source tarball;
+Linux is the only supported platform for current builds. The Qt 6/QML shell
+implements the vault setup, unlock, and lock screens plus Overview,
 Add dose, History, and Settings. Plan, Labs, Supplies, Forecast, and the
 remaining upstream UI parity work are still ahead.
 

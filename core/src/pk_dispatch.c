@@ -388,6 +388,11 @@ void oyama_pk_resolve_params(const oyama_pk_dose *event,
         out->F_slow = out->F;
         return;
     }
+    case OYAMA_PK_ROUTE_NASAL:
+    case OYAMA_PK_ROUTE_SC:
+    case OYAMA_PK_ROUTE_PELLET:
+    default:
+        break;
     }
 
     zero_params(out, default_k3);

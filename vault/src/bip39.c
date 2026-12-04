@@ -18,11 +18,6 @@ extern const char *const oyama_bip39_words[2048];
 static oyama_bip39_entropy_provider current_entropy_provider = NULL;
 
 static int default_entropy(unsigned char *buf, size_t len) {
-#if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(buf, len);
-    return 0;
-#else
-    /* Linux and others: getrandom with /dev/urandom fallback. */
     ssize_t r = getrandom(buf, len, 0);
     if (r == (ssize_t)len) {
         return 0;
@@ -42,7 +37,6 @@ static int default_entropy(unsigned char *buf, size_t len) {
     }
     close(fd);
     return 0;
-#endif
 }
 
 void oyama_bip39_set_entropy_provider(oyama_bip39_entropy_provider fn) {
@@ -101,9 +95,37 @@ int oyama_bip39_normalize(const char *in, char *out, size_t out_len,
     int need_space = 0;
     const char *p;
     if (in == NULL || out == NULL || out_len == 0) {
+        if (out != NULL && out_len > 0) {
+            out[0] = '\0';
+        }
         return fail(err, OYAMA_VAULT_ERR_INVALID_ARGUMENT,
                     "invalid normalize argument");
     }
+    if (in == out) {
+        char temp[OYAMA_BIP39_MAX_LEN];
+        size_t length;
+        int rc;
+        if (strlen(in) >= sizeof(temp)) {
+            return fail(err, OYAMA_VAULT_ERR_INVALID_ARGUMENT,
+                        "phrase is too long to normalize in place");
+        }
+        rc = oyama_bip39_normalize(in, temp, sizeof(temp), err);
+        if (rc == OYAMA_VAULT_OK) {
+            length = strlen(temp);
+            if (length + 1 > out_len) {
+                rc = fail(err, OYAMA_VAULT_ERR_INVALID_ARGUMENT,
+                          "normalize buffer too small");
+            } else {
+                memcpy(out, temp, length + 1);
+            }
+        }
+        sodium_memzero(temp, sizeof(temp));
+        if (rc != OYAMA_VAULT_OK) {
+            out[0] = '\0';
+        }
+        return rc;
+    }
+    out[0] = '\0';
     for (p = in; *p != '\0'; ++p) {
         char c = *p;
         if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
@@ -114,6 +136,7 @@ int oyama_bip39_normalize(const char *in, char *out, size_t out_len,
         } else {
             if (need_space) {
                 if (pos + 1 >= out_len) {
+                    out[0] = '\0';
                     return fail(err, OYAMA_VAULT_ERR_INVALID_ARGUMENT,
                                 "normalize buffer too small");
                 }
@@ -125,6 +148,7 @@ int oyama_bip39_normalize(const char *in, char *out, size_t out_len,
                 c = (char)(c + 32);
             }
             if (pos + 1 >= out_len) {
+                out[0] = '\0';
                 return fail(err, OYAMA_VAULT_ERR_INVALID_ARGUMENT,
                             "normalize buffer too small");
             }

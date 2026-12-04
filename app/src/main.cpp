@@ -2,6 +2,7 @@
 #include "ui_preferences.h"
 #if OYAMA_SECURITY_PROFILE_FULL
 #include "capture_guard.h"
+#include "oyama/security/panic.h"
 #endif
 
 #include <QDebug>
@@ -9,6 +10,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -24,6 +26,27 @@
 #include <sys/prctl.h>
 #endif
 #include <sys/resource.h>
+
+#if OYAMA_SECURITY_PROFILE_FULL
+namespace {
+
+extern "C" void panic_callback(void* user_data) {
+    auto* controller = static_cast<AppController*>(user_data);
+    QMetaObject::invokeMethod(controller, "panicLock",
+                              Qt::QueuedConnection);
+}
+
+struct PanicGuard {
+    oyama_panic* panic = nullptr;
+    ~PanicGuard() {
+        if (panic != nullptr) {
+            oyama_panic_destroy(panic);
+        }
+    }
+};
+
+}  // namespace
+#endif
 
 int main(int argc, char* argv[]) {
     // The interface is drawn lines (Qt Quick Shapes): multisampling keeps
@@ -70,6 +93,38 @@ int main(int argc, char* argv[]) {
     QQuickStyle::setStyle("Basic");
 
     AppController controller;
+#if OYAMA_SECURITY_PROFILE_FULL
+    PanicGuard panic_guard;
+    {
+        oyama_error panic_error{};
+        if (oyama_panic_create(&panic_guard.panic, &panic_error) ==
+            OYAMA_VAULT_OK) {
+            oyama_panic_set_callback(panic_guard.panic, panic_callback,
+                                     &controller);
+            if (oyama_panic_set_hotkey(panic_guard.panic,
+                                       "ctrl+alt+escape") != OYAMA_VAULT_OK) {
+                qWarning() << "Could not set the panic hotkey";
+            } else {
+                const bool wayland =
+                    QGuiApplication::platformName().startsWith(
+                        QStringLiteral("wayland")) ||
+                    qEnvironmentVariable("XDG_SESSION_TYPE") ==
+                        QStringLiteral("wayland");
+                if (wayland) {
+                    qWarning() << "Panic global hotkey unavailable on Wayland; "
+                                  "the in-app shortcut still works";
+                } else if (oyama_panic_start(panic_guard.panic) !=
+                           OYAMA_VAULT_OK) {
+                    qWarning() << "Panic hotkey unavailable; the in-app "
+                                  "shortcut still works";
+                }
+            }
+        } else {
+            qWarning() << "Could not create the panic hotkey:"
+                       << panic_error.message;
+        }
+    }
+#endif
     UiPreferences ui;
     qmlRegisterSingletonInstance("OyamaHrt", 1, 0, "Ui", &ui);
     QQmlApplicationEngine engine;
@@ -129,6 +184,46 @@ int main(int argc, char* argv[]) {
                       "match state %s",
                       qPrintable(controller.vaultState()));
             return 1;
+        }
+        QObject* panicShortcut =
+            root->findChild<QObject*>(QStringLiteral("panicShortcut"));
+        if (panicShortcut == nullptr) {
+            qCritical("self-test: panic shortcut was not found");
+            return 1;
+        }
+        QObject* settingsPage =
+            root->findChild<QObject*>(QStringLiteral("settingsPage"));
+        if (settingsPage == nullptr) {
+            qCritical("self-test: settings page was not found");
+            return 1;
+        }
+        {
+            const struct {
+                const char* route;
+                const char* object;
+            } pages[] = {
+                {"export", "exportPage"},
+                {"import", "importPage"},
+                {"lab", "labPage"},
+            };
+            for (const auto& page : pages) {
+                if (!QMetaObject::invokeMethod(
+                        settingsPage, "open",
+                        Q_ARG(QVariant, QVariant(QString::fromLatin1(
+                                              page.route))))) {
+                    qCritical("self-test: could not open settings page %s",
+                              page.route);
+                    return 1;
+                }
+                QCoreApplication::processEvents();
+                if (root->findChild<QObject*>(
+                        QString::fromLatin1(page.object)) == nullptr ||
+                    settingsPage->property("subPageStatus").toInt() != 1) {
+                    qCritical("self-test: page %s was not loaded cleanly",
+                              page.object);
+                    return 1;
+                }
+            }
         }
         return 0;
     }

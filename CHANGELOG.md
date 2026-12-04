@@ -5,8 +5,12 @@
 - Modularize the C99 PK core into route modules (`transfem/*`, `transmasc/*`),
   with a shared kernel, dispatch registry, and split public headers, while
   preserving numerical parity with upstream.
-- Add nasal, subcutaneous, and pellet testosterone routes plus bicalutamide
-  (enabled) scenario coverage.
+- Add nasal, subcutaneous, and pellet testosterone routes; bicalutamide remains
+  unsupported in the C result struct and is skipped by the comparison harness.
+- Model oral testosterone undecanoate, align pellet release/wear with upstream,
+  and make the PK comparison fail closed on missing or errored scenarios.
+- Require C++20 (the compat headers are now thin standard aliases) and unify the
+  storage exceptions under `Error`.
 
 ## 0.6.0 — 2026-11-03
 

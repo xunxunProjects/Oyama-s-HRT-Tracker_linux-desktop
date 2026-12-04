@@ -1,6 +1,7 @@
 #include <oyama/security/profile.h>
 #include <oyama/storage/storage.h>
 #include <oyama/storage/backup_crypto.h>
+#include <oyama/storage/json_limits.h>
 #include <oyama/storage/legacy_migration.h>
 #include <oyama/storage/legacy_promotion.h>
 #include <oyama/storage/passphrase.h>
@@ -83,14 +84,13 @@ struct GlobalOptions {
 oyama::fs::path default_migrations_dir() {
     if (const char* value = std::getenv("OYAMA_MIGRATIONS_DIR");
         value != nullptr && *value != '\0') {
-        return value;
+        const oyama::fs::path path(value);
+        if (!path.is_absolute()) {
+            throw Error("OYAMA_MIGRATIONS_DIR must be an absolute path");
+        }
+        return path;
     }
     std::error_code error;
-#ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
-    if (oyama::fs::is_directory(OYAMA_DEFAULT_MIGRATIONS_DIR, error)) {
-        return OYAMA_DEFAULT_MIGRATIONS_DIR;
-    }
-#endif
 #ifdef OYAMA_INSTALL_MIGRATIONS_DIR
     if (oyama::fs::is_directory(OYAMA_INSTALL_MIGRATIONS_DIR, error)) {
         return OYAMA_INSTALL_MIGRATIONS_DIR;
@@ -99,7 +99,7 @@ oyama::fs::path default_migrations_dir() {
 #ifdef OYAMA_DEFAULT_MIGRATIONS_DIR
     return OYAMA_DEFAULT_MIGRATIONS_DIR;
 #else
-    return "storage/migrations";
+    return oyama::fs::path();
 #endif
 }
 
@@ -122,6 +122,7 @@ void print_usage(std::ostream& output) {
         << "  version [--verbose]\n"
         << "  vault status      show uninitialized, locked, or unlocked\n"
         << "  vault setup [--phrase-stdin] [--kdf-ops N --kdf-mem BYTES]\n"
+        << "              [--allow-weak-kdf]\n"
         << "  vault unlock-check --phrase-stdin\n"
         << "  vault change-phrase --phrase-stdin --new-phrase-stdin\n"
         << "  db setup [--existing|--managed] [--yes] [--force]\n"
@@ -201,6 +202,9 @@ std::int64_t parse_i64(const std::string& value, oyama::string_view option) {
 
 std::uint64_t parse_u64(const std::string& value, oyama::string_view option) {
     try {
+        if (value.empty() || value.front() == '-') {
+            throw std::invalid_argument("unsigned value expected");
+        }
         std::size_t consumed = 0;
         const auto result = std::stoull(value, &consumed);
         if (consumed != value.size()) {
@@ -217,14 +221,36 @@ std::string read_json_argument(const std::string& value) {
         return value;
     }
     const oyama::fs::path path(value.substr(1));
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) {
         throw Error("could not open JSON file: " + path.string());
     }
-    std::string contents((std::istreambuf_iterator<char>(input)),
-                         std::istreambuf_iterator<char>());
-    if (input.bad()) {
-        throw Error("could not read JSON file: " + path.string());
+    const auto end = input.tellg();
+    if (end == std::streampos(-1) ||
+        static_cast<std::streamoff>(end) >
+            static_cast<std::streamoff>(
+                oyama::storage::kMaxRecordJsonBytes)) {
+        throw Error("JSON file is too large: " + path.string());
+    }
+    input.seekg(0, std::ios::beg);
+    std::string contents;
+    std::array<char, 64 * 1024> chunk{};
+    for (;;) {
+        input.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        const auto count = input.gcount();
+        if (count > 0) {
+            if (contents.size() + static_cast<std::size_t>(count) >
+                oyama::storage::kMaxRecordJsonBytes) {
+                throw Error("JSON file is too large: " + path.string());
+            }
+            contents.append(chunk.data(), static_cast<std::size_t>(count));
+        }
+        if (input.eof()) {
+            break;
+        }
+        if (!input) {
+            throw Error("could not read JSON file: " + path.string());
+        }
     }
     return contents;
 }
@@ -256,6 +282,9 @@ GlobalOptions parse_global_options(const std::vector<std::string>& args,
             options.port_set = true;
         } else if (option == "--migrations") {
             options.migrations = require_value(args, index, "--migrations");
+            if (!options.migrations.is_absolute()) {
+                throw Error("--migrations must be an absolute path");
+            }
         } else if (option == "--data-dir") {
             options.data_dir =
                 require_value(args, index, "--data-dir");
@@ -314,6 +343,20 @@ std::int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+std::int64_t parse_stamp(const std::string& value, oyama::string_view option,
+                         bool require_positive) {
+    const std::int64_t stamp = parse_i64(value, option);
+    if (require_positive ? stamp <= 0 : stamp < 0) {
+        throw Error("invalid timestamp for " + std::string(option) + ": " +
+                    value);
+    }
+    if (stamp > now_ms() + std::int64_t{5} * 60 * 1000) {
+        throw Error("timestamp for " + std::string(option) +
+                    " is in the future");
+    }
+    return stamp;
 }
 
 constexpr const char* kPlaintextWarning =
@@ -1180,11 +1223,14 @@ int command_vault(const GlobalOptions& global,
         bool phrase_stdin = global.phrase_stdin;
         bool saw_ops = false;
         bool saw_mem = false;
+        bool allow_weak = false;
         VaultKdfParams params;
         while (index < args.size()) {
             const std::string option = args[index];
             if (option == "--phrase-stdin") {
                 phrase_stdin = true;
+            } else if (option == "--allow-weak-kdf") {
+                allow_weak = true;
             } else if (option == "--kdf-ops") {
                 params.opslimit =
                     parse_u64(require_value(args, index, option), option);
@@ -1203,6 +1249,19 @@ int command_vault(const GlobalOptions& global,
         }
         if (saw_ops != saw_mem) {
             throw Error("--kdf-ops and --kdf-mem must be used together");
+        }
+        constexpr std::uint64_t kMinOps = 3;
+        constexpr std::uint64_t kMinMem = 64ULL * 1024ULL * 1024ULL;
+        if (!allow_weak &&
+            (params.opslimit < kMinOps || params.memlimit < kMinMem)) {
+            throw Error(
+                "weak KDF parameters require --allow-weak-kdf; the production "
+                "default is 3 passes and 64 MiB of Argon2id memory");
+        }
+        if (allow_weak &&
+            (params.opslimit < kMinOps || params.memlimit < kMinMem)) {
+            std::cerr << "warning: creating a vault with weak KDF parameters; "
+                         "this is only appropriate for tests\n";
         }
 
         VaultStore vault(global.config);
@@ -1466,11 +1525,13 @@ int command_settings(const GlobalOptions& global,
                 saw_pk_params = true;
             } else if (option == "--pk-params-updated-at") {
                 settings.pk_params_updated_at =
-                    parse_i64(require_value(args, index, option), option);
+                    parse_stamp(require_value(args, index, option), option,
+                                true);
                 saw_pk_params_updated_at = true;
             } else if (option == "--updated-at") {
                 settings.updated_at =
-                    parse_i64(require_value(args, index, option), option);
+                    parse_stamp(require_value(args, index, option), option,
+                                true);
                 saw_updated_at = true;
             } else {
                 throw Error("unknown settings option: " + option);
@@ -1694,10 +1755,12 @@ int command_doses(const GlobalOptions& global,
                     require_value(args, index, option));
             } else if (option == "--updated-at") {
                 dose.updated_at =
-                    parse_i64(require_value(args, index, option), option);
+                    parse_stamp(require_value(args, index, option), option,
+                                true);
             } else if (option == "--created-at") {
                 dose.created_at =
-                    parse_i64(require_value(args, index, option), option);
+                    parse_stamp(require_value(args, index, option), option,
+                                false);
             } else if (option == "--id") {
                 dose.id = require_value(args, index, option);
             } else {
@@ -1728,7 +1791,7 @@ int command_doses(const GlobalOptions& global,
         if (id.empty()) {
             throw Error("doses remove requires --id");
         }
-        if (!repository.remove(id)) {
+        if (!repository.remove_with_tombstone(id, now_ms())) {
             std::cerr << "dose not found: " << id << '\n';
             return 1;
         }

@@ -24,6 +24,13 @@ enum oyama_key_op {
     OYAMA_KEY_OP_PANIC   = 9
 };
 
+/*
+ * Wire format: little-endian, fixed 16-byte header:
+ *   magic u32 (0x59454B4F), version u16, op u16, request_id u32,
+ *   payload_len u32.
+ * Frame payloads are at most OYAMA_KEY_MAX_FRAME bytes.  The codec validates
+ * magic, version 1, and ops 1..9; it does not authenticate peers.
+ */
 typedef struct oyama_key_header {
     uint32_t magic;
     uint16_t version;

@@ -427,10 +427,19 @@ oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
     if (request->event_count > OYAMA_PK_MAX_EVENTS) {
         return OYAMA_PK_ERR_TOO_MUCH_DATA;
     }
-    if (!isfinite(request->body_weight_kg) || request->body_weight_kg <= 0.0) {
+    if (!isfinite(request->body_weight_kg)) {
+        return OYAMA_PK_ERR_INVALID_ARGUMENT;
+    }
+    if (request->body_weight_kg <= 0.0) {
         return OYAMA_PK_NO_RESULT;
     }
-    if (!isfinite(request->now_h)) return OYAMA_PK_ERR_INVALID_ARGUMENT;
+    if (request->body_weight_kg < 20.0 || request->body_weight_kg > 400.0) {
+        return OYAMA_PK_ERR_INVALID_ARGUMENT;
+    }
+    if (!isfinite(request->now_h) || request->now_h < 0.0 ||
+        request->now_h > 1.0e9) {
+        return OYAMA_PK_ERR_INVALID_ARGUMENT;
+    }
 
     if (request->event_count > SIZE_MAX / sizeof(oyama_pk_dose)) {
         return OYAMA_PK_ERR_INVALID_ARGUMENT;
@@ -446,6 +455,10 @@ oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
             free(filtered);
             return OYAMA_PK_ERR_INVALID_ARGUMENT;
         }
+        if (e->dose_mg < 0.0 || e->dose_mg > 10000.0) {
+            free(filtered);
+            return OYAMA_PK_ERR_INVALID_ARGUMENT;
+        }
         filtered[n++] = *e;
     }
     if (n == 0) {
@@ -457,7 +470,9 @@ oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
     sorted = (oyama_pk_dose *)malloc(n * sizeof *sorted);
     if (order == NULL || sorted == NULL) goto cleanup;
     for (i = 0; i < n; i++) order[i] = i;
-    oyama_pk_common_sort_events_by_time(order, n, filtered);
+    if (oyama_pk_common_sort_events_by_time(order, n, filtered) != 0) {
+        goto cleanup;
+    }
     for (i = 0; i < n; i++) sorted[i] = filtered[order[i]];
     free(filtered);
     filtered = NULL;
@@ -471,7 +486,9 @@ oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
 
     remove_time = (double *)malloc(n * sizeof *remove_time);
     if (remove_time == NULL) goto cleanup;
-    oyama_pk_common_patch_removal_times(sorted, n, remove_time);
+    if (oyama_pk_common_patch_removal_times(sorted, n, remove_time) != 0) {
+        goto cleanup;
+    }
 
     for (i = 0; i < n; i++) {
         if (sorted[i].route != OYAMA_PK_ROUTE_PATCH_REMOVE) n_models++;
@@ -487,7 +504,8 @@ oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
             if (sorted[i].route == OYAMA_PK_ROUTE_PATCH_REMOVE) continue;
             models[mi].event_index = i;
             oyama_pk_resolve_params(&sorted[i], birth_year, &params, &models[mi].params);
-            if (sorted[i].ester != OYAMA_PK_ESTER_CPA) {
+            if (sorted[i].ester != OYAMA_PK_ESTER_CPA ||
+                sorted[i].route != OYAMA_PK_ROUTE_ORAL) {
                 const double weight_factor =
                     oyama_pk_weight_k3_factor(request->body_weight_kg);
                 models[mi].params.k3 *= weight_factor;

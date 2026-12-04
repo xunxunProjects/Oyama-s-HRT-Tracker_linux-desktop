@@ -1,6 +1,7 @@
 #include "oyama/storage/vault_store.h"
 
 #include "oyama/storage/passphrase.h"
+#include "oyama/storage/secret.h"
 
 #include <oyama/vault.h>
 
@@ -42,6 +43,7 @@ int scan_callback(void* user_data, const char* id, const char* kind,
 struct VaultStore::Impl {
     ConnectionConfig config;
     oyama_vault* vault{nullptr};
+    bool transaction_active{false};
 
     ~Impl() {
         if (vault != nullptr) {
@@ -51,7 +53,7 @@ struct VaultStore::Impl {
 };
 
 VaultError::VaultError(int code, const std::string& message)
-    : std::runtime_error(message), code_(code) {}
+    : Error(message), code_(code) {}
 
 int VaultError::code() const noexcept { return code_; }
 
@@ -101,32 +103,35 @@ VaultState VaultStore::state() const {
 
 void VaultStore::setup(oyama::string_view phrase,
                        const VaultKdfParams& params) {
-    const std::string normalized = Passphrase::normalize(phrase);
+    std::string normalized = Passphrase::normalize(phrase);
     const oyama_vault_kdf_params c_params{params.opslimit, params.memlimit};
     oyama_error err{};
     const int status = oyama_vault_setup_with_params(
         impl_->vault, normalized.c_str(), normalized.size(), &c_params, &err);
+    wipe_string(normalized);
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
 }
 
 void VaultStore::unlock(oyama::string_view phrase) {
-    const std::string normalized = Passphrase::normalize(phrase);
+    std::string normalized = Passphrase::normalize(phrase);
     oyama_error err{};
     const int status =
         oyama_vault_unlock(impl_->vault, normalized.c_str(), normalized.size(),
                            &err);
+    wipe_string(normalized);
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
 }
 
 void VaultStore::change_phrase(oyama::string_view new_phrase) {
-    const std::string normalized = Passphrase::normalize(new_phrase);
+    std::string normalized = Passphrase::normalize(new_phrase);
     oyama_error err{};
     const int status = oyama_vault_change_phrase(
         impl_->vault, normalized.c_str(), normalized.size(), &err);
+    wipe_string(normalized);
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
@@ -220,11 +225,13 @@ void VaultStore::begin() {
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
+    impl_->transaction_active = true;
 }
 
 void VaultStore::commit() {
     oyama_error err{};
     const int status = oyama_vault_commit(impl_->vault, &err);
+    impl_->transaction_active = false;
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
@@ -233,9 +240,14 @@ void VaultStore::commit() {
 void VaultStore::rollback() {
     oyama_error err{};
     const int status = oyama_vault_rollback(impl_->vault, &err);
+    impl_->transaction_active = false;
     if (status != OYAMA_VAULT_OK) {
         throw_status(status, err);
     }
+}
+
+bool VaultStore::in_transaction() const {
+    return impl_ != nullptr && impl_->transaction_active;
 }
 
 } }  // namespace oyama::storage

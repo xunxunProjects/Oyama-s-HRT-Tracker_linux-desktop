@@ -13,4 +13,9 @@ OYAMA_NODISCARD std::string generate_uuid_v4();
 
 OYAMA_NODISCARD bool is_uuid(oyama::string_view text);
 
+/// Returns the lowercase 36-character form when `text` is a UUID, otherwise
+/// an empty string.  Identifiers are case-insensitive in PostgreSQL, so the
+/// vault canonicalizes before compare/store to keep LWW keys stable.
+OYAMA_NODISCARD std::string canonical_uuid(oyama::string_view text);
+
 } }  // namespace oyama::storage

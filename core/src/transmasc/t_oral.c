@@ -35,8 +35,7 @@ static double bioavailability(oyama_pk_route route, oyama_pk_ester ester,
     (void)extras;
     (void)params;
     (void)route;
-    (void)ester;
-    return 0.0;
+    return ester == OYAMA_PK_ESTER_TU ? 0.05 * get_to_t_factor(ester) : 0.0;
 }
 
 static void resolve_params(const oyama_pk_dose *event, int birth_year,
@@ -50,7 +49,14 @@ static void resolve_params(const oyama_pk_dose *event, int birth_year,
     memset(o, 0, sizeof *o);
     o->k3 = t_k3;
     o->frac_fast = 1.0;
-    o->k1_fast = 0.0; /* oral T not modelled beyond zero */
+    if (event->ester != OYAMA_PK_ESTER_TU) {
+        return;
+    }
+    const double F = 0.05 * get_to_t_factor(event->ester);
+    o->k1_fast = 0.4;
+    o->F = F;
+    o->F_fast = F;
+    o->F_slow = F;
 }
 
 const oyama_pk_route_module oyama_pk_module_t_oral = {

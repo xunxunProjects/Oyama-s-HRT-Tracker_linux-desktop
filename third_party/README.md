@@ -25,7 +25,7 @@ Every `OYAMA_<DEP>_SHA256` must be a real SHA-256. The placeholder `<fill>` is
 rejected by `scripts/verify-third-party.sh` with `UNPINNED`.
 
 1. Download the archive from the pinned URL.
-2. Run `sha256sum <archive>` (Linux) or `shasum -a 256 <archive>` (BSD).
+2. Run `sha256sum <archive>`.
 3. Put the archive in `third_party/cache/` and the hash in
    `third_party/versions.cmake`.
 4. Run `scripts/verify-third-party.sh` to confirm.

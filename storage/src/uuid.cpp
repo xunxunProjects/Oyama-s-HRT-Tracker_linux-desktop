@@ -58,4 +58,17 @@ bool is_uuid(oyama::string_view text) {
     return true;
 }
 
+std::string canonical_uuid(oyama::string_view text) {
+    if (!is_uuid(text)) {
+        return {};
+    }
+    std::string result(text.begin(), text.end());
+    for (char& value : result) {
+        if (value >= 'A' && value <= 'F') {
+            value = static_cast<char>(value - 'A' + 'a');
+        }
+    }
+    return result;
+}
+
 } }  // namespace oyama::storage

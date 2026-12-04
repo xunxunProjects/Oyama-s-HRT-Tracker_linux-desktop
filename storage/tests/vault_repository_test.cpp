@@ -182,6 +182,21 @@ int main() {
     check(duplicate_count == 1 && duplicate_stamp == 120,
           "tombstone record upserts by kind and record id");
 
+    check(!vault.in_transaction(), "vault starts outside a transaction");
+    const auto before_transaction = tombs.list().size();
+    tombs.record_many(
+        {{"events", {{"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", 130}}}});
+    check(!vault.in_transaction(),
+          "record_many closes its own transaction");
+    check(tombs.list().size() == before_transaction + 1,
+          "record_many stores its tombstone");
+    vault.begin();
+    tombs.record(
+        Tombstone{"events", "ffffffff-ffff-4fff-8fff-ffffffffffff", 140});
+    vault.commit();
+    check(tombs.list().size() == before_transaction + 2,
+          "record joins an open transaction");
+
     VaultDoseEventRepository doses(vault);
     DoseEvent dose_b{"00000000-0000-0000-0000-000000000020", Mode::Transfem,
                      "oral", "E2", 20.0, 2.0, "{}", 3, 1};
@@ -198,6 +213,20 @@ int main() {
     check(loaded_dose.has_value() && loaded_dose->dose_mg == 1.0,
           "dose get");
     check(doses.remove(dose_a.id), "dose remove");
+    DoseEvent doomed{"00000000-0000-0000-0000-000000000099",
+                     Mode::Transfem, "oral", "E2", 30.0, 1.0, "{}", 1, 1};
+    doses.upsert(doomed);
+    check(doses.remove_with_tombstone(doomed.id, 777),
+          "dose delete writes a tombstone");
+    check(!doses.get(doomed.id).has_value(), "deleted dose is gone");
+    const auto tombstone_list = tombs.list();
+    check(std::any_of(tombstone_list.begin(), tombstone_list.end(),
+                      [&](const Tombstone& tombstone) {
+                          return tombstone.kind == "events" &&
+                                 tombstone.record_id == doomed.id &&
+                                 tombstone.deleted_at == 777;
+                      }),
+          "delete records deletions.events");
     check(doses.count(Mode::Transfem) == 1, "dose count");
     DoseEvent no_stamp{"00000000-0000-0000-0000-000000000022",
                        Mode::Transfem, "oral", "E2", 5.0, 1.0, "{}",
@@ -223,6 +252,16 @@ int main() {
     check(labs.list(Mode::Transmasc).empty(), "lab mode isolation");
     const auto loaded_lab = labs.get(lab_a.id);
     check(loaded_lab.has_value() && loaded_lab->value == 90.0, "lab get");
+    LabResult upper_lab{"ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF",
+                        Mode::Transfem, 40.0, 80.0, "pg/ml", "immuno", 6, 1};
+    labs.upsert(upper_lab);
+    const auto upper_loaded =
+        labs.get("ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF");
+    check(upper_loaded.has_value() &&
+              upper_loaded->id == "abcdefab-cdef-4abc-8def-abcdefabcdef",
+          "lab get canonicalizes an uppercase UUID");
+    check(labs.remove("ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF"),
+          "lab remove canonicalizes an uppercase UUID");
     check(labs.remove(lab_a.id), "lab remove");
     (void)labs.remove(lab_b.id);
 

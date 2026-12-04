@@ -18,6 +18,11 @@ class VaultStore;
 /// than this many bytes.
 const std::size_t kMaxBackupFileBytes = 64U * 1024U * 1024U;
 
+/// Throws Error when a serialized backup exceeds kMaxBackupFileBytes.  Shared
+/// by export and the file writer so the app never produces a bundle its own
+/// importer rejects.
+void validate_backup_size(std::size_t bytes);
+
 /// Maximum JSON nesting depth accepted by preview and import.  The check runs
 /// before nlohmann::json's recursive parser sees the text.
 const std::size_t kMaxBackupJsonDepth = 64;

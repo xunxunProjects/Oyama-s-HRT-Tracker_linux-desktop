@@ -2,6 +2,14 @@
 #ifndef OYAMA_PK_API_H
 #define OYAMA_PK_API_H
 
+#include <stddef.h>
+
+#include "types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Fill `out` with the parameter defaults used by the upstream model. */
 void oyama_pk_params_defaults(oyama_pk_params *out);
 
@@ -24,10 +32,15 @@ void oyama_pk_result_init(oyama_pk_result *out,
 /*
  * Run the model.
  *
- * Returns OYAMA_PK_NO_RESULT for an empty event list, a non-positive body
- * weight, or an invalid request.  Unmodelled drugs are ignored exactly as
- * upstream ignores them.  The output arrays are valid only when the return
- * value is OYAMA_PK_OK.
+ * Returns OYAMA_PK_NO_RESULT for an empty event list or a non-positive body
+ * weight.  Returns OYAMA_PK_ERR_INVALID_ARGUMENT for non-finite fields, a
+ * body weight outside 20..400 kg, now_h outside 0..1e9 h, or a dose outside
+ * 0..10000 mg.  Returns OYAMA_PK_ERR_TOO_MUCH_DATA when the event/work budget
+ * is exceeded, OYAMA_PK_ERR_BUFFER_TOO_SMALL with the required length when a
+ * caller buffer is too small, and OYAMA_PK_ERR_INTERNAL on allocation or
+ * internal failure.  Unmodelled drugs are ignored exactly as upstream ignores
+ * them.  The output arrays are valid only when the return value is
+ * OYAMA_PK_OK.
  */
 oyama_pk_status oyama_pk_simulate(const oyama_pk_request *request,
                                   oyama_pk_result *out);
@@ -48,9 +61,10 @@ double oyama_pk_age_clearance_multiplier(oyama_pk_hormone hormone,
                                           double time_h);
 
 /*
- * Allometric clearance factor applied by oyama_pk_simulate() to E2/T k3:
- * (max(1, body_weight_kg or 70) / 70)^-0.25.  Volume is linear in weight, so
- * total clearance scales as weight^0.75.  CPA is not scaled.
+ * Allometric clearance factor applied by oyama_pk_simulate() to E2/T k3 and
+ * to non-oral CPA k3: (max(1, body_weight_kg or 70) / 70)^-0.25.  Volume is
+ * linear in weight, so total clearance scales as weight^0.75.  Oral CPA keeps
+ * its fixed beta and is not scaled.
  */
 double oyama_pk_weight_k3_factor(double body_weight_kg);
 
@@ -66,5 +80,8 @@ int oyama_pk_ester_is_testosterone(oyama_pk_ester ester);
 int oyama_pk_ester_is_unmodelled(oyama_pk_ester ester);
 int oyama_pk_ester_is_estradiol(oyama_pk_ester ester);
 
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* OYAMA_PK_API_H */

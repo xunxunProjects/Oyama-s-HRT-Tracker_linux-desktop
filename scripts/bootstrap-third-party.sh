@@ -43,10 +43,8 @@ mkdir -p "$cache" "$prefix" "$root/third_party/build"
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
-    elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
     else
-        echo "no SHA-256 tool found" >&2
+        echo "sha256sum not found" >&2
         return 1
     fi
 }

@@ -2,6 +2,7 @@
 #include <oyama/compat/all.h>
 
 #include "connection.h"
+#include "error.h"
 
 #include <cstdint>
 #include <memory>
@@ -35,7 +36,7 @@ struct VaultRecord {
           payload(std::move(p)) {}
 };
 
-class VaultError : public std::runtime_error {
+class VaultError : public Error {
 public:
     VaultError(int code, const std::string& message);
     OYAMA_NODISCARD int code() const noexcept;
@@ -72,6 +73,7 @@ public:
     void begin();
     void commit();
     void rollback();
+    OYAMA_NODISCARD bool in_transaction() const;
 
 private:
     struct Impl;

@@ -8,6 +8,7 @@
 
 struct CaptureGuard::Impl {
     oyama_capture_guard *guard = nullptr;
+    QTimer *hide_timer = nullptr;
 };
 
 namespace {
@@ -26,7 +27,15 @@ CaptureGuard::CaptureGuard(QObject *parent) : QObject(parent), impl_(new Impl) {
                                    &err) != OYAMA_VAULT_OK) {
         delete impl_;
         impl_ = nullptr;
+        return;
     }
+    impl_->hide_timer = new QTimer(this);
+    impl_->hide_timer->setSingleShot(true);
+    impl_->hide_timer->setInterval(2000);
+    QObject::connect(impl_->hide_timer, &QTimer::timeout, this, [this]() {
+        active_ = false;
+        emit activeChanged();
+    });
 }
 
 CaptureGuard::~CaptureGuard() {
@@ -59,9 +68,9 @@ void CaptureGuard::handleCapture(const QString &tool) {
     active_ = true;
     emit activeChanged();
     emit captureDetected(tool);
-    // auto-hide after 2s
-    QTimer::singleShot(2000, this, [this]() {
-        active_ = false;
-        emit activeChanged();
-    });
+    // Keep the overlay up while detections continue; a long-lived
+    // screenshot daemon still triggers the heartbeat in capture.c.
+    if (impl_ != nullptr && impl_->hide_timer != nullptr) {
+        impl_->hide_timer->start();
+    }
 }

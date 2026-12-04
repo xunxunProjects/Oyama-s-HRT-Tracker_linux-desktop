@@ -1,6 +1,6 @@
 # Desktop application shell (M9)
 
-This directory contains the Qt 6 / QML desktop shell for Linux and BSD.  It is
+This directory contains the Qt 6 / QML desktop shell for Linux.  It is
 intentionally a native Qt Quick application: no Qt WebEngine, Electron, Node,
 or embedded browser.
 
@@ -46,8 +46,7 @@ oyama-hrt-cli db setup
 
 ## Build and run
 
-Requirements: CMake 3.21+, a C++ compiler (the default build requests C++20;
-the tree keeps a C++11 compatibility baseline), Qt 6.4+ with Core, Qml, Quick
+Requirements: CMake 3.21+, a C++20 compiler, Qt 6.4+ with Core, Qml, Quick
 and Quick Controls 2, libpq, libsodium, and nlohmann/json.
 
 ```sh
@@ -116,8 +115,8 @@ downsampled to roughly 700 points.
 - PK parsing stores the calibration method/history but calibration itself is
   not applied to the curve yet.
 - No single-instance guard, tray integration, or desktop notifications yet.
-- Release archives exist for Linux, FreeBSD, and OpenBSD, but the shell still
-  lacks a full BSD/X11/Wayland test matrix.
+- Release archives exist for Linux; the shell still lacks a full
+  X11/Wayland test matrix.
 - Errors are shown in the status bar; there is no modal recovery flow.
 
 ## Privacy

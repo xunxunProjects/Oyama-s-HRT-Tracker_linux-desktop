@@ -11,18 +11,6 @@
 #define CPA_ORAL_ALPHA 0.25
 #define CPA_ORAL_WFAST 5.2786
 
-static double clamp(double v, double lo, double hi)
-{
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
-
-static double clamp01(double v)
-{
-    return clamp(v, 0.0, 1.0);
-}
-
 double oyama_pk_common_exp_div_diff1(double x, double y, double tau)
 {
     const double z = fabs(y - x) * tau / 2.0;
@@ -155,16 +143,16 @@ static const char *event_id_string(const oyama_pk_dose *e)
     return e->id != NULL ? e->id : "undefined";
 }
 
-static void stable_sort_indices(size_t *a, size_t n,
-                                int (*cmp)(size_t, size_t, void *),
-                                void *ctx)
+static int stable_sort_indices(size_t *a, size_t n,
+                               int (*cmp)(size_t, size_t, void *),
+                               void *ctx)
 {
     size_t *tmp;
     size_t width;
 
-    if (n < 2) return;
+    if (n < 2) return 0;
     tmp = (size_t *)malloc(n * sizeof *tmp);
-    if (tmp == NULL) return; /* caller still has the original order */
+    if (tmp == NULL) return -1;
 
     for (width = 1; width < n; width *= 2) {
         size_t i;
@@ -186,6 +174,7 @@ static void stable_sort_indices(size_t *a, size_t n,
         if (width > n / 2) break;
     }
     free(tmp);
+    return 0;
 }
 
 typedef struct {
@@ -249,7 +238,7 @@ static int cmp_patch_remove(size_t ia, size_t ib, void *ctx)
  * Fill remove_time[i] with the removal time paired to sorted event i, or NAN.
  * Mirrors patchRemovalTimes() in the upstream TypeScript model.
  */
-void oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
+int oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
                                 double *remove_time)
 {
     size_t *applies = NULL;
@@ -257,6 +246,7 @@ void oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
     size_t *open = NULL;
     size_t applies_n = 0, removals_n = 0, open_n = 0, next = 0;
     size_t i;
+    int failed = 0;
     event_sort_ctx ctx;
 
     for (i = 0; i < n; i++) {
@@ -264,12 +254,15 @@ void oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
         if (events[i].route == OYAMA_PK_ROUTE_PATCH_APPLY) applies_n++;
         else if (events[i].route == OYAMA_PK_ROUTE_PATCH_REMOVE) removals_n++;
     }
-    if (applies_n == 0 || removals_n == 0) return;
+    if (applies_n == 0 || removals_n == 0) return 0;
 
     applies = (size_t *)malloc(applies_n * sizeof *applies);
     removals = (size_t *)malloc(removals_n * sizeof *removals);
     open = (size_t *)malloc(applies_n * sizeof *open);
-    if (applies == NULL || removals == NULL || open == NULL) goto done;
+    if (applies == NULL || removals == NULL || open == NULL) {
+        failed = 1;
+        goto done;
+    }
 
     {
         size_t ai = 0, ri = 0;
@@ -280,8 +273,11 @@ void oyama_pk_common_patch_removal_times(const oyama_pk_dose *events, size_t n,
     }
 
     ctx.events = events;
-    stable_sort_indices(applies, applies_n, cmp_patch_apply, &ctx);
-    stable_sort_indices(removals, removals_n, cmp_patch_remove, &ctx);
+    if (stable_sort_indices(applies, applies_n, cmp_patch_apply, &ctx) != 0 ||
+        stable_sort_indices(removals, removals_n, cmp_patch_remove, &ctx) != 0) {
+        failed = 1;
+        goto done;
+    }
 
     for (i = 0; i < removals_n; i++) {
         const size_t r = removals[i];
@@ -356,6 +352,7 @@ done:
     free(applies);
     free(removals);
     free(open);
+    return failed ? -1 : 0;
 }
 
 double oyama_pk_common_patch_wear_h(size_t index, const oyama_pk_dose *events,
@@ -366,6 +363,9 @@ double oyama_pk_common_patch_wear_h(size_t index, const oyama_pk_dose *events,
         return remove_time[index] - events[index].time_h;
     }
     if (planned_wear_h(&events[index], &planned)) return planned;
+    if (events[index].route == OYAMA_PK_ROUTE_PELLET) {
+        return OYAMA_PK_PELLET_WEAR_H;
+    }
     return DBL_MAX;
 }
 
@@ -396,10 +396,10 @@ double oyama_pk_common_max_lifetime_h(const pk_params *p, double wear_h, int is_
 
 /* ------------------------------------------------------------------------- */
 
-void oyama_pk_common_sort_events_by_time(size_t *order, size_t n,
-                                         const oyama_pk_dose *events)
+int oyama_pk_common_sort_events_by_time(size_t *order, size_t n,
+                                        const oyama_pk_dose *events)
 {
     event_sort_ctx ctx;
     ctx.events = events;
-    stable_sort_indices(order, n, cmp_event_time, &ctx);
+    return stable_sort_indices(order, n, cmp_event_time, &ctx);
 }

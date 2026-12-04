@@ -16,6 +16,37 @@ bool matches(const Tombstone& tombstone, oyama::string_view kind,
     return tombstone.kind == kind && tombstone.record_id == record_id;
 }
 
+class TransactionGuard {
+public:
+    explicit TransactionGuard(VaultStore& vault)
+        : vault_(vault), own_transaction_(!vault.in_transaction()) {
+        if (own_transaction_) {
+            vault_.begin();
+        }
+    }
+
+    ~TransactionGuard() {
+        if (own_transaction_) {
+            try {
+                vault_.rollback();
+            } catch (...) {
+                // Preserve the original failure or the C layer's state.
+            }
+        }
+    }
+
+    void commit() {
+        if (own_transaction_) {
+            vault_.commit();
+            own_transaction_ = false;
+        }
+    }
+
+private:
+    VaultStore& vault_;
+    bool own_transaction_;
+};
+
 }  // namespace
 
 VaultTombstoneRepository::VaultTombstoneRepository(VaultStore& vault)
@@ -29,6 +60,7 @@ void VaultTombstoneRepository::record(const Tombstone& tombstone) {
 void VaultTombstoneRepository::record_many(
     const std::map<std::string, std::map<std::string, std::int64_t>>&
         tombstones) {
+    TransactionGuard transaction(vault_);
     using Key = std::pair<std::string, std::string>;
     struct Existing {
         std::string record_id;
@@ -50,7 +82,11 @@ void VaultTombstoneRepository::record_many(
 
     std::map<Key, std::int64_t> merged;
     for (const auto& _entry : tombstones) { const auto& kind = _entry.first; const auto& records = _entry.second;
-        for (const auto& _entry : records) { const auto& record_id = _entry.first; const auto& deleted_at = _entry.second;
+        for (const auto& _entry : records) { const auto& raw_id = _entry.first; const auto& deleted_at = _entry.second;
+            const std::string record_id = canonical_uuid(raw_id);
+            if (record_id.empty()) {
+                continue;
+            }
             auto& stamp = merged[Key{kind, record_id}];
             stamp = std::max(stamp, deleted_at);
         }
@@ -71,15 +107,20 @@ void VaultTombstoneRepository::record_many(
                                static_cast<std::uint64_t>(tombstone.deleted_at),
                                encode_tombstone(tombstone)});
     }
+    transaction.commit();
 }
 
 bool VaultTombstoneRepository::remove(oyama::string_view kind,
                                       oyama::string_view record_id) {
+    const std::string canonical = canonical_uuid(record_id);
+    if (canonical.empty()) {
+        return false;
+    }
     bool removed = false;
     const auto records = vault_.scan("tombstone");
     for (const auto& record : records) {
         const auto tombstone = decode_tombstone(record.payload);
-        if (!matches(tombstone, kind, record_id)) {
+        if (!matches(tombstone, kind, canonical)) {
             continue;
         }
         (void)vault_.remove(record.id);

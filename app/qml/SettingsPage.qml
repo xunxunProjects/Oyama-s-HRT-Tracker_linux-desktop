@@ -8,6 +8,7 @@ import QtQuick.Layouts
 // settles, and is never faded through the old one.
 Item {
     id: page
+    objectName: "settingsPage"
     property string sub: ""
     property string tab: "general"
     signal introRequested()
@@ -20,10 +21,14 @@ Item {
         "params": "ParamsSettings.qml",
         "language": "LanguageSettings.qml",
         "appearance": "AppearanceSettings.qml",
-        "disclaimer": "DisclaimerPage.qml"
+        "disclaimer": "DisclaimerPage.qml",
+        "export": "ExportPage.qml",
+        "import": "ImportPage.qml",
+        "lab": "LabPage.qml"
     })
 
     property real shift: 0
+    readonly property int subPageStatus: subPage.status
     NumberAnimation {
         id: settle
         target: page
@@ -86,6 +91,7 @@ Item {
         Tabs {
             options: [
                 { value: "general", label: T.t("settings.group.general") },
+                { value: "data", label: T.t("settings.group.data") },
                 { value: "about", label: T.t("settings.group.about") }
             ]
             currentValue: page.tab
@@ -141,6 +147,39 @@ Item {
                 title: T.t("settings.theme")
                 value: T.t("theme." + Ui.theme)
                 onClicked: page.open("appearance")
+            }
+        }
+
+        // Data.
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: page.tab === "data"
+            spacing: 0
+
+            GroupHeading { text: T.t("settings.section.data") }
+            SettingsRow {
+                title: T.t("data.export")
+                description: T.t("data.export_desc")
+                onClicked: page.open("export")
+            }
+            SettingsRow {
+                divider: true
+                title: T.t("data.import")
+                description: T.t("data.import_desc")
+                onClicked: page.open("import")
+            }
+            SettingsRow {
+                divider: true
+                title: T.t("data.lab")
+                description: T.t("data.lab_desc")
+                value: String(app.labResults.length)
+                onClicked: page.open("lab")
+            }
+            SettingsRow {
+                divider: true
+                clickable: false
+                title: T.t("data.format")
+                value: T.t("data.format_value")
             }
         }
 

@@ -26,7 +26,7 @@ Use these resources in order. Stop at the first one that answers the question.
 3. **The GitHub wiki.**
    <https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/wiki>
    The wiki has installation, building, CLI, usage, security, storage,
-   backup-format, testing, troubleshooting, FAQ, and NetBSD pages.
+   backup-format, testing, troubleshooting, and FAQ pages.
 4. **The GitHub issue tracker.** Only after the first three steps do not answer
    the question:
    <https://github.com/xunxunProjects/Oyama-s-HRT-Tracker_linux-desktop/issues>

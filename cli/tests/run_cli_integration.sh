@@ -54,6 +54,12 @@ run_cli() {
         --dbname oyama_hrt_cli_test --migrations "$migrations" "$@"
 }
 
+run_cli_bounded() {
+    timeout 10 "$cli" --socket-dir "$socket_dir" --port "$port" \
+        --user "$(id -un)" --dbname oyama_hrt_cli_test \
+        --migrations "$migrations" "$@"
+}
+
 init_output="$(run_cli db init)"
 grep -q 'created database oyama_hrt_cli_test' <<<"$init_output"
 grep -q 'schema version 3' <<<"$init_output"
@@ -68,8 +74,13 @@ grep -q $'2\tapplied\tok\tsettings_timestamps' <<<"$status_output"
 
 phrase="correct horse battery staple"
 grep -qx 'uninitialized' <<<"$(run_cli vault status)"
+if printf '%s\n' "$phrase" | run_cli vault setup --phrase-stdin \
+    --kdf-ops 1 --kdf-mem 8388608 >/dev/null 2>&1; then
+    echo "weak KDF setup was accepted without --allow-weak-kdf" >&2
+    exit 1
+fi
 printf '%s\n' "$phrase" | run_cli vault setup --phrase-stdin \
-    --kdf-ops 1 --kdf-mem 8388608 >/dev/null
+    --kdf-ops 1 --kdf-mem 8388608 --allow-weak-kdf >/dev/null
 grep -qx 'locked' <<<"$(run_cli vault status)"
 
 settings_output="$(printf '%s\n' "$phrase" | \
@@ -96,6 +107,83 @@ list_output="$(printf '%s\n' "$phrase" | \
     run_cli --phrase-stdin doses list --mode transfem)"
 if grep -q "$dose_id" <<<"$list_output"; then
     echo "dose was not removed" >&2
+    exit 1
+fi
+
+backup_path="$workdir/after-delete.json"
+printf '%s\n' "$phrase" | \
+    run_cli --phrase-stdin backup export "$backup_path" --plaintext >/dev/null
+grep -q '"deletions"' "$backup_path"
+grep -q '"events"' "$backup_path"
+
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --updated-at 0 >/dev/null 2>&1; then
+    echo "zero updatedAt was accepted" >&2
+    exit 1
+fi
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --updated-at -1 >/dev/null 2>&1; then
+    echo "negative updatedAt was accepted" >&2
+    exit 1
+fi
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --created-at -5 >/dev/null 2>&1; then
+    echo "negative createdAt was accepted" >&2
+    exit 1
+fi
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin settings set \
+    --updated-at 0 >/dev/null 2>&1; then
+    echo "zero settings updatedAt was accepted" >&2
+    exit 1
+fi
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin settings set \
+    --pk-params-updated-at -1 >/dev/null 2>&1; then
+    echo "negative pk-params updatedAt was accepted" >&2
+    exit 1
+fi
+
+{
+    printf '{"x":"'
+    head -c 1048577 /dev/zero | tr '\0' 'a'
+    printf '"}'
+} >"$workdir/huge-extras.json"
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --extras "@$workdir/huge-extras.json" >/dev/null 2>&1; then
+    echo "oversized extras file was accepted" >&2
+    exit 1
+fi
+
+{
+    printf '{"x":'
+    head -c 100000 /dev/zero | tr '\0' '['
+    head -c 100000 /dev/zero | tr '\0' ']'
+    printf '}'
+} >"$workdir/deep-extras.json"
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --extras "@$workdir/deep-extras.json" 2>"$workdir/deep.err"; then
+    echo "deep extras file was accepted" >&2
+    exit 1
+fi
+grep -q "nested too deeply" "$workdir/deep.err"
+if printf '%s\n' "$phrase" | run_cli --phrase-stdin settings set \
+    --pk-params "@$workdir/deep-extras.json" >/dev/null 2>&1; then
+    echo "deep pk-params file was accepted" >&2
+    exit 1
+fi
+
+set +e
+printf '%s\n' "$phrase" | run_cli_bounded --phrase-stdin doses add \
+    --mode transfem --route oral --ester E2 --dose-mg 1 --time-h 1 \
+    --extras @/dev/zero >/dev/null 2>&1
+stream_status=$?
+set -e
+if [ "$stream_status" -eq 0 ] || [ "$stream_status" -eq 124 ]; then
+    echo "unbounded stream @FILE was not rejected" >&2
     exit 1
 fi
 

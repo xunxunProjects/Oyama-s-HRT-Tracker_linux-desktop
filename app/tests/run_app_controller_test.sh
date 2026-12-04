@@ -12,6 +12,8 @@ for tool in initdb pg_ctl createdb psql; do
 done
 
 root="$(mktemp -d "${TMPDIR:-/tmp}/oyama-app-test.XXXXXX")"
+export OYAMA_APP_TEST_CONFIG="$root/qtconfig"
+mkdir -p "$OYAMA_APP_TEST_CONFIG"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 migrations="$repo_root/storage/migrations"
 seed="$repo_root/storage/tests/legacy_seed.sql"
@@ -50,9 +52,8 @@ start_cluster() {
         start >/dev/null
 }
 
-# Stops a test cluster as soon as its scenario is done.  OpenBSD's default
-# SEMMNS/SEMMNI limits are small, and three 100-connection PostgreSQL clusters
-# running at once can exhaust the semaphore pool.
+# Stops a test cluster as soon as its scenario is done.  Several 100-connection
+# PostgreSQL clusters running at once can exhaust a small semaphore pool.
 stop_cluster() {
     local cluster="$1"
     if [[ -f "$cluster/postmaster.pid" ]]; then

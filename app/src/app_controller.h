@@ -32,6 +32,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString setupPhrase READ setupPhrase NOTIFY changed)
     Q_PROPERTY(QVariantList setupChallenge READ setupChallenge NOTIFY changed)
     Q_PROPERTY(QVariantList doses READ doses NOTIFY changed)
+    Q_PROPERTY(QVariantList labResults READ labResults NOTIFY changed)
     Q_PROPERTY(QVariantList curve READ curve NOTIFY changed)
     Q_PROPERTY(double currentE2 READ currentE2 NOTIFY changed)
     Q_PROPERTY(double currentCPA READ currentCPA NOTIFY changed)
@@ -57,6 +58,7 @@ public:
     OYAMA_NODISCARD QString setupPhrase() const { return setup_phrase_; }
     OYAMA_NODISCARD QVariantList setupChallenge() const;
     OYAMA_NODISCARD QVariantList doses() const { return doses_; }
+    OYAMA_NODISCARD QVariantList labResults() const { return lab_results_; }
     OYAMA_NODISCARD QVariantList curve() const { return curve_; }
     OYAMA_NODISCARD double currentE2() const { return current_e2_; }
     OYAMA_NODISCARD double currentCPA() const { return current_cpa_; }
@@ -90,6 +92,14 @@ public:
                                   const QString& calibration_history,
                                   const QString& pk_params_json);
     Q_INVOKABLE bool removeDose(const QString& id);
+    Q_INVOKABLE bool exportBackup(const QString& path, bool plaintext,
+                                  const QString& phrase);
+    Q_INVOKABLE QVariantMap previewBackup(const QString& path,
+                                          const QString& phrase);
+    Q_INVOKABLE QVariantMap importBackup(const QString& path,
+                                         const QString& phrase);
+    Q_INVOKABLE bool backupFileIsEncrypted(const QString& path);
+    OYAMA_NODISCARD Q_INVOKABLE QString defaultBackupPath(bool encrypted) const;
     OYAMA_NODISCARD Q_INVOKABLE double nowHours() const;
     OYAMA_NODISCARD Q_INVOKABLE QString formatTime(double time_h) const;
     // The model's parameter defaults, by the keys pkParamsJson uses.
@@ -147,6 +157,7 @@ private:
     QThread* migration_thread_{nullptr};
     QTimer* idle_timer_{nullptr};
     QVariantList doses_;
+    QVariantList lab_results_;
     QVariantList curve_;
     double current_e2_{0.0};
     double current_cpa_{0.0};

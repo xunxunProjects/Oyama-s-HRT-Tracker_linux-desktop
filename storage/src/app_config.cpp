@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <sstream>
 #include <string_view>
@@ -11,6 +12,26 @@
 
 namespace oyama { namespace storage {
 namespace {
+
+constexpr std::size_t kMaxConfigBytes =
+    std::size_t{1024} * std::size_t{1024};
+
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int fd) : fd_(fd) {}
+    ~FileDescriptor() {
+        if (fd_ >= 0) {
+            (void)::close(fd_);
+        }
+    }
+    FileDescriptor(const FileDescriptor&) = delete;
+    FileDescriptor& operator=(const FileDescriptor&) = delete;
+
+    OYAMA_NODISCARD int get() const noexcept { return fd_; }
+
+private:
+    int fd_;
+};
 
 OYAMA_NODISCARD std::string env_value(const char* name) {
     const char* value = std::getenv(name);
@@ -172,18 +193,57 @@ oyama::fs::path default_socket_dir() {
 }
 
 oyama::optional<AppConfig> load_app_config(const oyama::fs::path& path) {
-    std::error_code exists_error;
-    if (!oyama::fs::exists(path, exists_error)) {
-        if (exists_error) {
-            throw Error("could not inspect config " + path.string() + ": " +
-                        exists_error.message());
+    const int raw_fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (raw_fd < 0) {
+        if (errno == ENOENT) {
+            return oyama::nullopt;
         }
-        return oyama::nullopt;
+        if (errno == ELOOP) {
+            throw Error("config file must not be a symlink: " + path.string());
+        }
+        throw Error("could not open config " + path.string() + ": " +
+                    std::strerror(errno));
     }
-    std::ifstream input(path.c_str(), std::ios::binary);
-    if (!input) {
-        throw Error("could not open config " + path.string());
+    FileDescriptor fd(raw_fd);
+
+    struct stat info {};
+    if (::fstat(fd.get(), &info) != 0) {
+        throw Error("could not inspect config " + path.string() + ": " +
+                    std::strerror(errno));
     }
+    if (!S_ISREG(info.st_mode)) {
+        throw Error("config path is not a regular file: " + path.string());
+    }
+    if (info.st_uid != ::geteuid()) {
+        throw Error("config file is not owned by the current user: " +
+                    path.string());
+    }
+    if ((info.st_mode & 0077) != 0) {
+        throw Error("config file must not be accessible by group or others: " +
+                    path.string());
+    }
+
+    std::string contents;
+    char buffer[4096];
+    while (true) {
+        const ssize_t count = ::read(fd.get(), buffer, sizeof buffer);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            throw Error("could not read config " + path.string() + ": " +
+                        std::strerror(errno));
+        }
+        if (count == 0) {
+            break;
+        }
+        contents.append(buffer, static_cast<std::size_t>(count));
+        if (contents.size() > kMaxConfigBytes) {
+            throw Error("config file is too large: " + path.string());
+        }
+    }
+
+    std::istringstream input(contents);
 
     AppConfig config;
     bool saw_backend = false;

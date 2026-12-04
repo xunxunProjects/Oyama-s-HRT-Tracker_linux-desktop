@@ -29,11 +29,17 @@ or
 .IR unlocked .
 .TP
 .B vault setup [\-\-phrase-stdin] [\-\-kdf-ops N \-\-kdf-mem BYTES]
+[\-\-allow\-weak\-kdf]
 Create a new encrypted vault. Interactive setup generates a 24-word BIP39
 recovery phrase, prints it once, and asks for three positions. A phrase
 supplied with
 .B \-\-phrase-stdin
 is accepted for provisioning and tests.
+The default Argon2id parameters (3 passes, 64 MiB of memory) are the
+production minimum. Lower values are rejected unless
+.B \-\-allow\-weak\-kdf
+is also given; that flag exists for tests and must never be used for a
+vault that holds real data.
 .TP
 .B vault unlock-check \-\-phrase-stdin
 Read the vault phrase from one stdin line and verify that it unlocks the vault.

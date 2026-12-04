@@ -1,5 +1,7 @@
 #include <oyama/storage/backup.h>
 #include <oyama/storage/backup_crypto.h>
+#include <oyama/storage/json_limits.h>
+#include <oyama/storage/secret.h>
 
 #include <oyama/storage/storage.h>
 #include <oyama/storage/vault_dose_event_repository.h>
@@ -71,9 +73,9 @@ const std::array<oyama::string_view, 4> kCalibrationMethods = {
     "off", "ekf", "ou_kalman", "mipd"};
 const std::array<oyama::string_view, 2> kHistoryModes = {"forward",
                                                            "retrospective"};
-const std::array<oyama::string_view, 5> kPreferences = {
+const std::array<oyama::string_view, 6> kPreferences = {
     "app-theme", "hrt-lang", "app-show-prediction", "app-hide-site-label",
-    "hrt-supply-lead-days"};
+    "hrt-supply-lead-days", "ui-mode"};
 const std::array<oyama::string_view, 3> kForbiddenIds = {
     "__proto__", "prototype", "constructor"};
 
@@ -107,37 +109,8 @@ std::string canonical(const json& value) {
     return value.dump();
 }
 
-// Iterative, string/escape-aware scan.  It does not validate JSON; it only
-// bounds nesting before nlohmann's recursive parser sees the text.
-bool depth_within(oyama::string_view text, std::size_t max_depth) {
-    std::size_t depth = 0;
-    bool in_string = false;
-    bool escaped = false;
-    for (const char ch : text) {
-        if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (ch == '"') {
-            in_string = true;
-        } else if (ch == '{' || ch == '[') {
-            if (++depth > max_depth) {
-                return false;
-            }
-        } else if (ch == '}' || ch == ']') {
-            if (depth > 0) {
-                --depth;
-            }
-        }
-    }
-    return true;
-}
+// Iterative, string/escape-aware scan lives in json_limits.h so the vault
+// codec enforces the same depth bound as the backup parser.
 
 bool json_depth_exceeds(const json& value, std::size_t max_depth) {
     std::vector<std::pair<const json*, std::size_t>> stack;
@@ -201,8 +174,12 @@ bool id_ok(const json& value, std::string& id) {
     if (!value.is_string()) {
         return false;
     }
-    id = value.get<std::string>();
-    return !id.empty() && !contains(kForbiddenIds, id) && is_uuid(id);
+    const std::string raw = value.get<std::string>();
+    if (raw.empty() || contains(kForbiddenIds, raw)) {
+        return false;
+    }
+    id = canonical_uuid(raw);
+    return !id.empty();
 }
 
 bool read_stamp(const json& object, const char* key, std::int64_t now_ms,
@@ -437,6 +414,18 @@ bool parse_event(const json& value, Mode mode, std::int64_t now_ms,
         error = where + ": " + error;
         return false;
     }
+    if (value.contains("createdAt") && !value.at("createdAt").is_null()) {
+        std::int64_t created = 0;
+        if (!required_integer(value, "createdAt", created, error)) {
+            error = where + ": " + error;
+            return false;
+        }
+        if (created < 0) {
+            error = where + ": createdAt must not be negative";
+            return false;
+        }
+        event.created_at = created;
+    }
     event.mode = mode;
     event.route = route;
     event.ester = ester;
@@ -445,7 +434,6 @@ bool parse_event(const json& value, Mode mode, std::int64_t now_ms,
                       &event.extras_json, error, where)) {
         return false;
     }
-    event.created_at = 0;
     return true;
 }
 
@@ -490,8 +478,19 @@ bool parse_lab(const json& value, Mode mode, std::int64_t now_ms,
         error = where + ": " + error;
         return false;
     }
+    if (value.contains("createdAt") && !value.at("createdAt").is_null()) {
+        std::int64_t created = 0;
+        if (!required_integer(value, "createdAt", created, error)) {
+            error = where + ": " + error;
+            return false;
+        }
+        if (created < 0) {
+            error = where + ": createdAt must not be negative";
+            return false;
+        }
+        lab.created_at = created;
+    }
     lab.mode = mode;
-    lab.created_at = 0;
     return true;
 }
 
@@ -515,7 +514,9 @@ bool parse_template(const json& value, Mode mode, std::int64_t now_ms,
         !required_string(value, "route", route, error) || !known_route(route) ||
         !required_string(value, "ester", ester, error) || !known_ester(ester) ||
         !required_number(value, "doseMG", dose, error) || dose < 0 ||
-        !required_integer(value, "createdAt", created, error)) {
+        dose > kDoseMax ||
+        !required_integer(value, "createdAt", created, error) ||
+        created < 0) {
         error = where + ": invalid template";
         return false;
     }
@@ -557,7 +558,8 @@ bool parse_quick(const json& value, Mode mode, std::int64_t now_ms,
         !required_string(value, "route", route, error) || !known_route(route) ||
         !required_string(value, "ester", ester, error) || !known_ester(ester) ||
         !required_number(value, "value", amount, error) || amount < 0 ||
-        !required_integer(value, "createdAt", created, error)) {
+        !required_integer(value, "createdAt", created, error) ||
+        created < 0) {
         error = where + ": invalid quick dose";
         return false;
     }
@@ -596,6 +598,13 @@ bool parse_supply(const json& value, Mode mode, std::int64_t now_ms,
         return false;
     }
     const auto& pack = value.at("pack");
+    for (auto it = pack.begin(); it != pack.end(); ++it) {
+        if (it.key() != "kind" && it.key() != "ml" && it.key() != "mgPerMl" &&
+            it.key() != "mg") {
+            error = where + ": unknown supply pack field";
+            return false;
+        }
+    }
     std::string kind;
     if (!pack.contains("kind") || !pack.at("kind").is_string()) {
         error = where + ": supply pack kind is missing";
@@ -647,6 +656,7 @@ bool parse_plan(const json& value, Mode mode, std::int64_t now_ms,
         !required_string(value, "route", route, error) || !known_route(route) ||
         !required_string(value, "ester", ester, error) || !known_ester(ester) ||
         !required_number(value, "doseMG", dose, error) || dose < 0 ||
+        dose > kDoseMax ||
         !required_integer(value, "everyDays", every_days, error) ||
         every_days < 1 || every_days > 3650 ||
         !required_integer(value, "timesPerDay", times_per_day, error)) {
@@ -686,9 +696,9 @@ std::map<std::string, std::int64_t> parse_deletions(
         return result;
     }
     for (const auto& _entry : value.items()) {
-        const auto& id = _entry.key();
+        const std::string id = canonical_uuid(_entry.key());
         const auto& stamp_value = _entry.value();
-        if (id.empty() || contains(kForbiddenIds, id) || !is_uuid(id)) {
+        if (id.empty() || contains(kForbiddenIds, _entry.key())) {
             error = where + ": deletion id must be a UUID";
             return {};
         }
@@ -925,6 +935,38 @@ ParsedBundle parse_bundle(const json& root, std::int64_t now_ms) {
             parsed.preferences[key] = std::move(preference_text);
         }
     }
+    {
+        std::set<std::string> seen_ids;
+        const auto note_duplicate = [&](const std::string& id,
+                                        const std::string& category) {
+            if (!seen_ids.insert(id).second) {
+                parsed.errors.push_back(
+                    category + ": duplicate id across backup");
+            }
+        };
+        for (const auto& _entry : parsed.modes) {
+            const auto& key = _entry.first;
+            const auto& mode_data = _entry.second;
+            for (const auto& record : mode_data.events) {
+                note_duplicate(record.id, key + ".events");
+            }
+            for (const auto& record : mode_data.labs) {
+                note_duplicate(record.id, key + ".labResults");
+            }
+            for (const auto& record : mode_data.templates) {
+                note_duplicate(record.id, key + ".doseTemplates");
+            }
+            for (const auto& record : mode_data.quick) {
+                note_duplicate(record.id, key + ".quickDoses");
+            }
+            for (const auto& record : mode_data.supplies) {
+                note_duplicate(record.id, key + ".supplies");
+            }
+            for (const auto& record : mode_data.plan) {
+                note_duplicate(record.id, key + ".plan");
+            }
+        }
+    }
     parsed.valid = parsed.errors.empty();
     return parsed;
 }
@@ -1051,6 +1093,58 @@ void merge_stamped(std::vector<T>& local, const std::vector<T>& incoming,
     }
 }
 
+// Applies one kind's incoming deletions once.  The upstream format repeats the
+// same global deletion map under both mode blocks; applying it per mode lets a
+// blocked category in one mode be re-applied by the other mode's copy.
+template <typename Record, typename StampFn>
+void apply_incoming_deletions(
+    const std::map<std::string, std::int64_t>& incoming,
+    std::vector<Record>& first, std::vector<Record>& second, StampFn stamp,
+    std::map<std::string, std::int64_t>& tombstones, BackupStats& stats,
+    std::vector<std::string>& removed_ids) {
+    const auto has_newer = [&](const std::vector<Record>& records,
+                               const std::string& id,
+                               std::int64_t deleted_at) {
+        for (const auto& record : records) {
+            if (record.id != id) {
+                continue;
+            }
+            const auto record_stamp = stamp(record);
+            if (record_stamp.has_value() && *record_stamp > deleted_at) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& entry : incoming) {
+        const std::string& id = entry.first;
+        const std::int64_t deleted_at = entry.second;
+        if (has_newer(first, id, deleted_at) ||
+            has_newer(second, id, deleted_at)) {
+            continue;
+        }
+        tombstones[id] = std::max(tombstones[id], deleted_at);
+        bool removed_any = false;
+        for (auto* records : {&first, &second}) {
+            const auto before = records->size();
+            records->erase(
+                std::remove_if(records->begin(), records->end(),
+                               [&](const Record& record) {
+                                   return record.id == id;
+                               }),
+                records->end());
+            const auto removed = before - records->size();
+            if (removed != 0) {
+                stats.removed += removed;
+                removed_any = true;
+            }
+        }
+        if (removed_any) {
+            removed_ids.push_back(id);
+        }
+    }
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void merge_events(ParsedMode& incoming, const std::string& key,
                   MergedState& state, std::map<std::string, std::int64_t>& tomb,
@@ -1136,20 +1230,6 @@ void merge_unstamped(std::vector<JsonRecord>& local,
     }
 }
 
-template <typename Record>
-std::map<std::string, std::int64_t> newest_stamps(
-    const std::vector<Record>& records) {
-    std::map<std::string, std::int64_t> stamps;
-    for (const auto& record : records) {
-        if (!record.updated_at.has_value()) {
-            continue;
-        }
-        auto& stamp = stamps[record.id];
-        stamp = std::max(stamp, *record.updated_at);
-    }
-    return stamps;
-}
-
 template <typename Repositories>
 MergedState merge_bundle(typename Repositories::Store& store,
                          const ParsedBundle& parsed, std::int64_t now_ms) {
@@ -1192,97 +1272,103 @@ MergedState merge_bundle(typename Repositories::Store& store,
     state.preview.issues = parsed.issues;
     state.preview.missing = parsed.missing;
 
+    std::set<std::string> blocked_kinds;
     for (const auto mode : {Mode::Transfem, Mode::Transmasc}) {
         const auto key = mode_key(mode);
         auto incoming = parsed.modes.at(key);
-        const auto& original_tomb = state.tombstones;
-        bool blocked = false;
         std::size_t added = 0;
         std::size_t updated = 0;
         std::size_t skipped = 0;
         std::size_t removed = 0;
         std::vector<std::string> removed_ids;
-
-        const auto local_event_stamps = newest_stamps(state.events[key]);
-        const auto incoming_event_stamps = newest_stamps(incoming.events);
-        const auto local_lab_stamps = newest_stamps(state.labs[key]);
-        const auto incoming_lab_stamps = newest_stamps(incoming.labs);
-        const auto local_template_stamps = newest_stamps(state.templates[key]);
-        const auto incoming_template_stamps =
-            newest_stamps(incoming.templates);
-        const auto protected_by = [](const std::map<std::string, std::int64_t>& stamps,
-                                     const std::string& id,
-                                     std::int64_t stamp) {
-            const auto found = stamps.find(id);
-            return found != stamps.end() && found->second > stamp;
+        const auto note_blocked = [](std::vector<std::string>& blocked_categories,
+                                     const std::string& category) {
+            if (std::find(blocked_categories.begin(),
+                          blocked_categories.end(),
+                          category) == blocked_categories.end()) {
+                blocked_categories.push_back(category);
+            }
         };
 
+        auto event_tomb_before = state.tombstones["events"];
+        const auto event_stats_before = state.preview.stats;
+        const auto event_removed_before = removed_ids.size();
+        bool events_blocked = false;
         auto& event_tomb = state.tombstones["events"];
-        for (const auto& entry : incoming.deletion_events) {
-            const std::string& id = entry.first;
-            std::int64_t stamp = entry.second;
-            if (!protected_by(local_event_stamps, id, stamp) &&
-                !protected_by(incoming_event_stamps, id, stamp)) {
-                event_tomb[id] = std::max(event_tomb[id], stamp);
-            }
-        }
         std::map<std::string, DoseEvent> event_by_id;
         for (const auto& record : state.events[key]) {
             event_by_id[record.id] = record;
         }
         merge_events(incoming, key, state, event_tomb, state.preview.stats,
-                     removed_ids, blocked);
-        if (blocked) {
+                     removed_ids, events_blocked);
+        if (events_blocked) {
             state.events[key] = std::vector<DoseEvent>{};
             for (const auto& _entry : event_by_id) { const auto& id = _entry.first; const auto& record = _entry.second;
                 (void)id;
                 state.events[key].push_back(record);
             }
-            state.tombstones = original_tomb;
+            state.tombstones["events"] = event_tomb_before;
+            state.preview.stats = event_stats_before;
+            removed_ids.resize(event_removed_before);
+            note_blocked(state.preview.blocked, key + ".events");
+        }
+        if (events_blocked ||
+            incoming.blocked.count(key + ".events") != 0) {
+            blocked_kinds.insert("events");
         }
 
+        auto lab_tomb_before = state.tombstones["labResults"];
+        const auto lab_stats_before = state.preview.stats;
+        const auto lab_removed_before = removed_ids.size();
+        bool labs_blocked = false;
         auto& lab_tomb = state.tombstones["labResults"];
-        for (const auto& _entry : incoming.deletion_labs) { const auto& id = _entry.first; const auto& stamp = _entry.second;
-            if (!protected_by(local_lab_stamps, id, stamp) &&
-                !protected_by(incoming_lab_stamps, id, stamp)) {
-                lab_tomb[id] = std::max(lab_tomb[id], stamp);
-            }
-        }
         std::map<std::string, LabResult> lab_by_id;
         for (const auto& record : state.labs[key]) {
             lab_by_id[record.id] = record;
         }
         merge_labs(incoming, key, state, lab_tomb, state.preview.stats,
-                   removed_ids, blocked);
-        if (blocked) {
+                   removed_ids, labs_blocked);
+        if (labs_blocked) {
             state.labs[key] = std::vector<LabResult>{};
             for (const auto& _entry : lab_by_id) { const auto& id = _entry.first; const auto& record = _entry.second;
                 (void)id;
                 state.labs[key].push_back(record);
             }
-            state.tombstones = original_tomb;
+            state.tombstones["labResults"] = lab_tomb_before;
+            state.preview.stats = lab_stats_before;
+            removed_ids.resize(lab_removed_before);
+            note_blocked(state.preview.blocked, key + ".labResults");
+        }
+        if (labs_blocked ||
+            incoming.blocked.count(key + ".labResults") != 0) {
+            blocked_kinds.insert("labResults");
         }
 
+        auto template_tomb_before = state.tombstones["doseTemplates"];
+        const auto template_stats_before = state.preview.stats;
+        const auto template_removed_before = removed_ids.size();
+        bool templates_blocked = false;
         auto& template_tomb = state.tombstones["doseTemplates"];
-        for (const auto& _entry : incoming.deletion_templates) { const auto& id = _entry.first; const auto& stamp = _entry.second;
-            if (!protected_by(local_template_stamps, id, stamp) &&
-                !protected_by(incoming_template_stamps, id, stamp)) {
-                template_tomb[id] = std::max(template_tomb[id], stamp);
-            }
-        }
         std::map<std::string, JsonRecord> template_by_id;
         for (const auto& record : state.templates[key]) {
             template_by_id[record.id] = record;
         }
         merge_templates(incoming, key, state, template_tomb,
-                        state.preview.stats, removed_ids, blocked);
-        if (blocked) {
+                        state.preview.stats, removed_ids, templates_blocked);
+        if (templates_blocked) {
             state.templates[key] = std::vector<JsonRecord>{};
             for (const auto& _entry : template_by_id) { const auto& id = _entry.first; const auto& record = _entry.second;
                 (void)id;
                 state.templates[key].push_back(record);
             }
-            state.tombstones = original_tomb;
+            state.tombstones["doseTemplates"] = template_tomb_before;
+            state.preview.stats = template_stats_before;
+            removed_ids.resize(template_removed_before);
+            note_blocked(state.preview.blocked, key + ".doseTemplates");
+        }
+        if (templates_blocked ||
+            incoming.blocked.count(key + ".doseTemplates") != 0) {
+            blocked_kinds.insert("doseTemplates");
         }
 
         if (incoming.blocked.count(key + ".quickDoses") == 0) {
@@ -1310,6 +1396,54 @@ MergedState merge_bundle(typename Repositories::Store& store,
         state.preview.stats.removed += removed;
         state.preview.removed_ids.insert(state.preview.removed_ids.end(),
                                          removed_ids.begin(), removed_ids.end());
+    }
+
+    // Incoming deletions are a global map repeated under both mode blocks.
+    // Apply each kind once, and only when neither mode blocked that category.
+    {
+        std::map<std::string, std::int64_t> incoming_events;
+        std::map<std::string, std::int64_t> incoming_labs;
+        std::map<std::string, std::int64_t> incoming_templates;
+        for (const auto mode : {Mode::Transfem, Mode::Transmasc}) {
+            const auto& data = parsed.modes.at(mode_key(mode));
+            for (const auto& entry : data.deletion_events) {
+                incoming_events[entry.first] =
+                    std::max(incoming_events[entry.first], entry.second);
+            }
+            for (const auto& entry : data.deletion_labs) {
+                incoming_labs[entry.first] =
+                    std::max(incoming_labs[entry.first], entry.second);
+            }
+            for (const auto& entry : data.deletion_templates) {
+                incoming_templates[entry.first] =
+                    std::max(incoming_templates[entry.first], entry.second);
+            }
+        }
+        if (blocked_kinds.count("events") == 0) {
+            apply_incoming_deletions(
+                incoming_events, state.events[mode_key(Mode::Transfem)],
+                state.events[mode_key(Mode::Transmasc)],
+                [](const DoseEvent& value) { return value.updated_at; },
+                state.tombstones["events"], state.preview.stats,
+                state.preview.removed_ids);
+        }
+        if (blocked_kinds.count("labResults") == 0) {
+            apply_incoming_deletions(
+                incoming_labs, state.labs[mode_key(Mode::Transfem)],
+                state.labs[mode_key(Mode::Transmasc)],
+                [](const LabResult& value) { return value.updated_at; },
+                state.tombstones["labResults"], state.preview.stats,
+                state.preview.removed_ids);
+        }
+        if (blocked_kinds.count("doseTemplates") == 0) {
+            apply_incoming_deletions(
+                incoming_templates,
+                state.templates[mode_key(Mode::Transfem)],
+                state.templates[mode_key(Mode::Transmasc)],
+                [](const JsonRecord& value) { return value.updated_at; },
+                state.tombstones["doseTemplates"], state.preview.stats,
+                state.preview.removed_ids);
+        }
     }
 
     // Scalars.
@@ -1384,9 +1518,11 @@ json event_json(const DoseEvent& event) {
                {"ester", event.ester},
                {"timeH", event.time_h},
                {"doseMG", event.dose_mg},
-               {"extras", json::parse(event.extras_json)}};
+               {"extras", json::parse(event.extras_json)},
+               {"createdAt", event.created_at}};
     if (event.updated_at.has_value()) {
-        value["updatedAt"] = *event.updated_at;
+        value["updatedAt"] =
+            *event.updated_at > 0 ? *event.updated_at : std::int64_t{1};
     }
     return value;
 }
@@ -1394,9 +1530,10 @@ json event_json(const DoseEvent& event) {
 json lab_json(const LabResult& lab) {
     json value{{"id", lab.id},        {"timeH", lab.time_h},
                {"concValue", lab.value}, {"unit", lab.unit},
-               {"assay", lab.assay}};
+               {"assay", lab.assay},     {"createdAt", lab.created_at}};
     if (lab.updated_at.has_value()) {
-        value["updatedAt"] = *lab.updated_at;
+        value["updatedAt"] =
+            *lab.updated_at > 0 ? *lab.updated_at : std::int64_t{1};
     }
     return value;
 }
@@ -1405,7 +1542,8 @@ json record_json(const JsonRecord& record) {
     json value = parse_stored_json(record.payload_json);
     value.erase("mode");
     if (record.updated_at.has_value()) {
-        value["updatedAt"] = *record.updated_at;
+        value["updatedAt"] =
+            *record.updated_at > 0 ? *record.updated_at : std::int64_t{1};
     }
     return value;
 }
@@ -1470,19 +1608,22 @@ json build_export(const LocalState& state, std::int64_t now_ms) {
               {"modes", json::object()}};
     if (state.settings.body_weight_kg.has_value()) {
         root["weight"] = *state.settings.body_weight_kg;
-        if (state.settings.weight_updated_at.has_value()) {
+        if (state.settings.weight_updated_at.has_value() &&
+            *state.settings.weight_updated_at > 0) {
             root["weightUpdatedAt"] = *state.settings.weight_updated_at;
         }
     }
     if (state.settings.birth_year.has_value()) {
         root["birthYear"] = *state.settings.birth_year;
-        if (state.settings.birth_year_updated_at.has_value()) {
+        if (state.settings.birth_year_updated_at.has_value() &&
+            *state.settings.birth_year_updated_at > 0) {
             root["birthYearUpdatedAt"] = *state.settings.birth_year_updated_at;
         }
     }
     if (state.settings.pk_params_json.has_value()) {
         root["pkParams"] = parse_stored_json(*state.settings.pk_params_json);
-        if (state.settings.pk_params_updated_at.has_value()) {
+        if (state.settings.pk_params_updated_at.has_value() &&
+            *state.settings.pk_params_updated_at > 0) {
             root["pkParamsUpdatedAt"] = *state.settings.pk_params_updated_at;
         }
     }
@@ -1638,7 +1779,7 @@ std::string read_backup_file(const oyama::fs::path& path) {
 
 json parse_backup_file(const oyama::fs::path& path,
                        oyama::string_view backup_phrase) {
-    const auto bytes = read_backup_file(path);
+    auto bytes = read_backup_file(path);
     std::string plaintext;
     if (is_encrypted_backup(bytes)) {
         if (backup_phrase.empty()) {
@@ -1648,6 +1789,14 @@ json parse_backup_file(const oyama::fs::path& path,
     } else {
         plaintext = bytes;
     }
+    struct Wipe {
+        std::string& bytes;
+        std::string& plaintext;
+        ~Wipe() {
+            wipe_string(bytes);
+            wipe_string(plaintext);
+        }
+    } wipe{bytes, plaintext};
     if (plaintext.size() > kMaxBackupFileBytes) {
         throw Error("backup JSON is too large");
     }
@@ -1678,6 +1827,7 @@ void fill_counts(BackupPreview& preview, const ParsedBundle& parsed) {
 
 void write_backup_file(const oyama::fs::path& path,
                        oyama::string_view contents) {
+    validate_backup_size(contents.size());
     if (path.filename().empty()) {
         throw Error("could not write backup: destination has no file name: " +
                     path.string());
@@ -1839,8 +1989,17 @@ BackupImportResult import_backup(VaultStore& vault,
     }
 }
 
+void validate_backup_size(std::size_t bytes) {
+    if (bytes > kMaxBackupFileBytes) {
+        throw Error("backup is too large");
+    }
+}
+
 std::string export_backup_json(VaultStore& vault, std::int64_t now_ms) {
-    return build_export(load_local<VaultRepositories>(vault), now_ms).dump();
+    const auto text =
+        build_export(load_local<VaultRepositories>(vault), now_ms).dump();
+    validate_backup_size(text.size());
+    return text;
 }
 
 void export_backup(VaultStore& vault, const oyama::fs::path& path,

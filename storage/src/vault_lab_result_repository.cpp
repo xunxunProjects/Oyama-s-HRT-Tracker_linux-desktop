@@ -1,5 +1,6 @@
 #include "oyama/storage/vault_lab_result_repository.h"
 
+#include "oyama/storage/uuid.h"
 #include "oyama/storage/vault_codec.h"
 #include "oyama/storage/vault_store.h"
 #include "oyama/vault.h"
@@ -45,7 +46,11 @@ std::vector<LabResult> VaultLabResultRepository::list(Mode mode) {
 }
 
 oyama::optional<LabResult> VaultLabResultRepository::get(oyama::string_view id) {
-    const auto record = vault_.get(id);
+    const std::string canonical = canonical_uuid(id);
+    if (canonical.empty()) {
+        return oyama::nullopt;
+    }
+    const auto record = vault_.get(canonical);
     if (!record.has_value()) {
         return oyama::nullopt;
     }
@@ -54,28 +59,33 @@ oyama::optional<LabResult> VaultLabResultRepository::get(oyama::string_view id) 
                          "lab record kind does not match its row");
     }
     auto result = decode_lab_result(record->payload);
-    if (result.id != std::string(id)) {
-        throw VaultCodecError(kLabKind, std::string(id), "id",
+    if (result.id != canonical) {
+        throw VaultCodecError(kLabKind, canonical, "id",
                               "does not match the row id");
     }
     return result;
 }
 
 void VaultLabResultRepository::upsert(const LabResult& result) {
-    vault_.put(VaultRecord{result.id, kLabKind,
+    const std::string id = canonical_uuid(result.id);
+    vault_.put(VaultRecord{id, kLabKind,
                            envelope_stamp(result.updated_at),
                            encode_lab_result(result)});
 }
 
 bool VaultLabResultRepository::remove(oyama::string_view id) {
-    const auto record = vault_.get(id);
+    const std::string canonical = canonical_uuid(id);
+    if (canonical.empty()) {
+        return false;
+    }
+    const auto record = vault_.get(canonical);
     if (!record.has_value()) {
         return false;
     }
     if (record->kind != kLabKind) {
         return false;
     }
-    return vault_.remove(id);
+    return vault_.remove(canonical);
 }
 
 } }  // namespace oyama::storage

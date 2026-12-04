@@ -1,10 +1,14 @@
 #include "app_controller.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
+#include <QSettings>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -15,6 +19,8 @@
 #include <oyama/storage/app_config.h>
 #include <oyama/storage/connection.h>
 #include <oyama/storage/legacy_promotion.h>
+#include <oyama/storage/uuid.h>
+#include <oyama/storage/vault_lab_result_repository.h>
 #include <oyama/bip39.h>
 
 #include <chrono>
@@ -126,6 +132,8 @@ int run_existing_database_scenario(QCoreApplication& application,
     REQUIRE(!vault_meta_row_exists(),
             "a fresh migrated schema must not have a vault_meta row");
 
+    QSettings().setValue("ui/mode", "transmasc");
+
     REQUIRE(!controller.addDose("oral", "E2", 2.0,
                                 controller.nowHours() - 24.0, {}),
             "data commands must fail before the vault is set up");
@@ -207,6 +215,13 @@ int run_existing_database_scenario(QCoreApplication& application,
     REQUIRE(controller.statusKey() == "status.connected" &&
                 controller.statusArgs().size() == 2,
             "connected status key/args are wrong");
+    REQUIRE(controller.mode() == "transmasc",
+            "legacy QSettings mode must migrate into the vault");
+    REQUIRE(!QSettings().contains("ui/mode"),
+            "legacy ui/mode must be removed after migration");
+    controller.setMode("transfem");
+    REQUIRE(controller.mode() == "transfem",
+            "mode reset for the rest of the scenario");
     REQUIRE(std::abs(controller.weight() - 70.0) < 1e-9,
             "unset weight should fall back to 70 kg");
     REQUIRE(controller.birthYear() == 0,
@@ -243,6 +258,24 @@ int run_existing_database_scenario(QCoreApplication& application,
             "settings must round-trip through the vault");
     REQUIRE(controller.statusKey() == "status.settings_saved",
             "settings status key is wrong");
+
+    controller.setMode("transmasc");
+    REQUIRE(controller.mode() == "transmasc",
+            "mode changed while unlocked");
+    controller.lockVault();
+    {
+        AppController restarted;
+        restarted.reload();
+        REQUIRE(restarted.unlockVault(phrase),
+                "a restarted controller must unlock");
+        REQUIRE(restarted.mode() == "transmasc",
+                "mode must persist through the encrypted vault");
+        restarted.lockVault();
+    }
+    REQUIRE(controller.unlockVault(phrase),
+            "the original controller must unlock again");
+    controller.setMode("transfem");
+    REQUIRE(controller.mode() == "transfem", "mode changed back");
 
     const double now = controller.nowHours();
     REQUIRE(!controller.addDose("oral", "E2", 0.0, now - 24.0, {}),
@@ -379,6 +412,131 @@ int run_existing_database_scenario(QCoreApplication& application,
     REQUIRE(controller.unlockVault(phrase), "unlock after reload");
     REQUIRE(controller.doses().isEmpty(),
             "the removed dose must stay removed");
+
+    REQUIRE(controller.addDose("oral", "E2", 3.0,
+                               controller.nowHours() - 12.0, {}),
+            "add a dose for the backup round-trip");
+    const QString plain_backup =
+        QDir::tempPath() + "/oyama-app-controller-test.json";
+    const QString sealed_backup =
+        QDir::tempPath() + "/oyama-app-controller-test.oyamaebk";
+    QFile::remove(plain_backup);
+    QFile::remove(sealed_backup);
+    REQUIRE(controller.exportBackup(plain_backup, true, ""),
+            "plaintext export must succeed");
+    REQUIRE(QFileInfo::exists(plain_backup),
+            "plaintext export must create the file");
+    REQUIRE(!controller.backupFileIsEncrypted(plain_backup),
+            "plaintext export must not look encrypted");
+    const QVariantMap plain_preview =
+        controller.previewBackup(plain_backup, "");
+    REQUIRE(plain_preview.value("ok").toBool(),
+            "plaintext backup preview must succeed");
+    REQUIRE(plain_preview.value("counts").toMap().contains("transfem"),
+            "plaintext preview must report the transfem counts");
+    const int doses_before_bad_preview = controller.doses().size();
+    REQUIRE(!controller.previewBackup(
+                 QDir::tempPath() + "/oyama-app-missing-backup.json", "")
+                 .value("ok")
+                 .toBool(),
+            "a missing backup must not preview");
+    REQUIRE(controller.doses().size() == doses_before_bad_preview,
+            "a failed preview must not clear the visible doses");
+    REQUIRE(controller.addDose("oral", "E2", 1.0,
+                               controller.nowHours() - 6.0, {}),
+            "add a second dose before the import");
+    const QVariantMap plain_import =
+        controller.importBackup(plain_backup, "");
+    REQUIRE(plain_import.value("applied").toBool(),
+            "plaintext import must be applied");
+    REQUIRE(controller.doses().size() == 2,
+            "plaintext import must keep both doses");
+
+    const QString bad_backup =
+        QDir::tempPath() + "/oyama-app-controller-bad.oyamaebk";
+    QFile::remove(bad_backup);
+    REQUIRE(!controller.exportBackup(bad_backup, false, "wrong phrase"),
+            "a wrong phrase must not create an encrypted export");
+    REQUIRE(!QFileInfo::exists(bad_backup),
+            "a wrong phrase must not leave a backup file");
+    REQUIRE(controller.exportBackup(sealed_backup, false, phrase),
+            "encrypted export must succeed");
+    REQUIRE(controller.backupFileIsEncrypted(sealed_backup),
+            "encrypted export must look encrypted");
+    REQUIRE(!controller.previewBackup(sealed_backup, "wrong phrase")
+                 .value("ok")
+                 .toBool(),
+            "a wrong backup phrase must not preview");
+    const QVariantMap sealed_preview =
+        controller.previewBackup(sealed_backup, phrase);
+    REQUIRE(sealed_preview.value("ok").toBool(),
+            "encrypted preview must succeed with the phrase");
+    REQUIRE(controller.addDose("oral", "E2", 1.0,
+                               controller.nowHours() - 3.0, {}),
+            "add a third dose before the encrypted import");
+    const QVariantMap sealed_import =
+        controller.importBackup(sealed_backup, phrase);
+    REQUIRE(sealed_import.value("applied").toBool(),
+            "encrypted import must be applied");
+    REQUIRE(controller.doses().size() == 3,
+            "encrypted import must keep all doses");
+    QFile::remove(plain_backup);
+    QFile::remove(sealed_backup);
+
+    {
+        const auto lab_config = load_app_config();
+        REQUIRE(lab_config.has_value(), "lab seed needs the app config");
+        oyama::storage::VaultStore lab_vault(lab_config->connection_config());
+        lab_vault.open();
+        lab_vault.unlock(phrase.toStdString());
+        oyama::storage::LabResult lab;
+        lab.id = oyama::storage::generate_uuid_v4();
+        lab.mode = oyama::storage::Mode::Transfem;
+        lab.time_h = controller.nowHours() - 12.0;
+        lab.value = 123.0;
+        lab.unit = "pg/ml";
+        lab.assay = "lcms";
+        lab.created_at = 1;
+        oyama::storage::VaultLabResultRepository(lab_vault).upsert(lab);
+
+        oyama::storage::LabResult newer;
+        newer.id = oyama::storage::generate_uuid_v4();
+        newer.mode = oyama::storage::Mode::Transfem;
+        newer.time_h = controller.nowHours() - 6.0;
+        newer.value = 200.0;
+        newer.unit = "pg/ml";
+        newer.assay = "lcms";
+        newer.created_at = 1;
+        oyama::storage::VaultLabResultRepository(lab_vault).upsert(newer);
+
+        oyama::storage::LabResult other_mode;
+        other_mode.id = oyama::storage::generate_uuid_v4();
+        other_mode.mode = oyama::storage::Mode::Transmasc;
+        other_mode.time_h = controller.nowHours() - 3.0;
+        other_mode.value = 300.0;
+        other_mode.unit = "ng/dl";
+        other_mode.assay = "lcms";
+        other_mode.created_at = 1;
+        oyama::storage::VaultLabResultRepository(lab_vault).upsert(other_mode);
+    }
+    controller.lockVault();
+    REQUIRE(controller.unlockVault(phrase), "unlock after seeding a lab");
+    REQUIRE(controller.labResults().size() == 2,
+            "the lab page must load only the active mode");
+    const QVariantMap newer = controller.labResults().front().toMap();
+    const QVariantMap older = controller.labResults().back().toMap();
+    REQUIRE(newer.value("value").toDouble() == 200.0 &&
+                older.value("value").toDouble() == 123.0,
+            "lab results must be newest first");
+    REQUIRE(older.value("unit").toString() == "pg/ml" &&
+                older.value("assay").toString() == "lcms",
+            "lab result fields must round-trip to QML");
+    controller.lockVault();
+    REQUIRE(controller.labResults().isEmpty(),
+            "locking must clear the lab model");
+    REQUIRE(controller.unlockVault(phrase), "unlock after the lab clear check");
+    REQUIRE(controller.labResults().size() == 2,
+            "unlocking must reload the lab results");
 
     REQUIRE(QMetaObject::invokeMethod(&application, "aboutToQuit",
                                       Qt::DirectConnection),
@@ -603,6 +761,20 @@ int run_managed_crash_recovery_scenario(AppController& controller) {
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
+    QCoreApplication::setOrganizationName("Oyama");
+    QCoreApplication::setApplicationName("Oyama's HRT Tracker");
+    const char* settings_dir = std::getenv("OYAMA_APP_TEST_CONFIG");
+    QString settings_path;
+    if (settings_dir != nullptr && *settings_dir != '\0') {
+        settings_path = QString::fromLocal8Bit(settings_dir);
+    } else {
+        settings_path = QDir::tempPath() + "/oyama-app-controller-test-" +
+                        QString::number(QCoreApplication::applicationPid());
+    }
+    (void)QDir().mkpath(settings_path);
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope,
+                       settings_path);
+    QSettings().remove("ui/mode");
 
     AppController controller;
     const char* scenario = std::getenv("OYAMA_APP_CONTROLLER_SCENARIO");

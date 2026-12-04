@@ -1,18 +1,20 @@
-#include <oyama/compat/optional.h>
-#include <oyama/compat/string_view.h>
-#include <oyama/compat/filesystem.h>
-#include <oyama/compat/attributes.h>
-#include <oyama/compat/make_unique.h>
-#include <oyama/compat/algorithm.h>
+#include <oyama/compat/all.h>
 
 #include <cassert>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
-using oyama::optional;
+static_assert(std::is_same_v<oyama::optional<int>, std::optional<int>>);
+static_assert(std::is_same_v<oyama::string_view, std::string_view>);
+static_assert(std::is_same_v<oyama::fs::path, std::filesystem::path>);
+
 using oyama::nullopt;
+using oyama::optional;
 using oyama::string_view;
 namespace fs = oyama::fs;
 

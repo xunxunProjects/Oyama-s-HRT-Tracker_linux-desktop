@@ -14,6 +14,16 @@ ApplicationWindow {
     LayoutMirroring.enabled: T.rtl
     LayoutMirroring.childrenInherit: true
 
+    // The in-app panic response.  The full profile also registers this
+    // sequence as an X11 global hotkey; on Wayland this focused-app shortcut
+    // is the supported path.
+    Shortcut {
+        objectName: "panicShortcut"
+        sequence: "Ctrl+Alt+Escape"
+        context: Qt.ApplicationShortcut
+        onActivated: app.panicLock()
+    }
+
     // 0 Overview, 1 History, 2 Settings. A tab chosen in the sidebar is
     // simply there; only a page reached from another one moves in.
     property int pageIndex: 0
@@ -23,13 +33,6 @@ ApplicationWindow {
 
     Component.onCompleted: {
         firstRun = Ui.needsLanguage
-        if (Ui.mode !== "")
-            app.mode = Ui.mode
-    }
-
-    Connections {
-        target: app
-        function onModeChanged() { Ui.mode = app.mode }
     }
 
     // Where the app opens, for screenshots and tests: overview, history,

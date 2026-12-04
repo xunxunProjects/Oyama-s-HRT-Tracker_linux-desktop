@@ -1,5 +1,6 @@
 #include "oyama/storage/vault_codec.h"
 
+#include "oyama/storage/json_limits.h"
 #include "oyama/storage/uuid.h"
 
 #include <nlohmann/json.hpp>
@@ -59,7 +60,12 @@ bool contains(const Values& values, oyama::string_view value) {
 }
 
 std::string canonical(const json& value) {
-    return value.dump(2, ' ', false, json::error_handler_t::strict);
+    std::string dumped =
+        value.dump(2, ' ', false, json::error_handler_t::strict);
+    if (dumped.size() > kMaxRecordJsonBytes) {
+        throw VaultCodecError("", "", "payload", "is too large");
+    }
+    return dumped;
 }
 
 std::string compact(const json& value) {
@@ -68,6 +74,12 @@ std::string compact(const json& value) {
 
 json parse_object(oyama::string_view text, const std::string& kind,
                   const std::string& id) {
+    if (text.size() > kMaxRecordJsonBytes) {
+        fail(kind, id, "payload", "is too large");
+    }
+    if (!depth_within(text, kMaxJsonDepth)) {
+        fail(kind, id, "payload", "is nested too deeply");
+    }
     json value = json::parse(text.begin(), text.end(), nullptr, false);
     if (value.is_discarded() || !value.is_object()) {
         fail(kind, id, "payload", "must be a JSON object");
@@ -141,6 +153,28 @@ oyama::optional<std::int64_t> optional_integer(const json& value, const char* ke
     return number;
 }
 
+void write_optional_stamp(json& value, const char* key,
+                          const oyama::optional<std::int64_t>& stamp,
+                          const std::string& kind, const std::string& id) {
+    if (!stamp.has_value()) {
+        return;
+    }
+    if (*stamp < 0) {
+        fail(kind, id, key, "must not be negative");
+    }
+    if (*stamp > 0) {
+        value[key] = *stamp;
+    }
+}
+
+void check_created_at(const json& value, const std::string& kind,
+                      const std::string& id) {
+    const auto created = required_integer(value, "createdAt", kind, id);
+    if (created < 0) {
+        fail(kind, id, "createdAt", "must not be negative");
+    }
+}
+
 oyama::optional<double> optional_number(const json& value, const char* key,
                                       const std::string& kind,
                                       const std::string& id) {
@@ -157,11 +191,12 @@ oyama::optional<double> optional_number(const json& value, const char* key,
 std::string id_field(const json& value, const std::string& kind,
                      const std::string& fallback_id = {}) {
     const std::string id = required_string(value, "id", kind, fallback_id);
-    if (id.empty() || id == "__proto__" || id == "prototype" ||
-        id == "constructor" || !is_uuid(id)) {
+    const std::string canonical = canonical_uuid(id);
+    if (canonical.empty() || id == "__proto__" || id == "prototype" ||
+        id == "constructor") {
         fail(kind, id, "id", "must be a canonical UUID");
     }
-    return id;
+    return canonical;
 }
 
 Mode mode_field(const json& value, const std::string& kind,
@@ -278,7 +313,7 @@ void validate_json_payload(const json& payload, JsonRecordKind record_kind,
         route_field(payload, kind, id);
         ester_field(payload, kind, id);
         dose_field(payload, kind, id);
-        (void)required_integer(payload, "createdAt", kind, id);
+        check_created_at(payload, kind, id);
         (void)object_field(payload, "extras", kind, id);
         break;
     case JsonRecordKind::QuickDose:
@@ -291,7 +326,7 @@ void validate_json_payload(const json& payload, JsonRecordKind record_kind,
         if (required_number(payload, "value", kind, id) < 0.0) {
             fail(kind, id, "value", "must not be negative");
         }
-        (void)required_integer(payload, "createdAt", kind, id);
+        check_created_at(payload, kind, id);
         break;
     case JsonRecordKind::Supply: {
         check_allowed(payload,
@@ -359,7 +394,7 @@ std::string kind_name(JsonRecordKind kind) {
 VaultCodecError::VaultCodecError(std::string kind, std::string id,
                                  std::string field,
                                  const std::string& message)
-    : std::runtime_error(
+    : Error(
           (kind.empty() ? std::string("vault record") : kind) +
           (id.empty() ? std::string() : " " + id) + " field " + field + ": " +
           message),
@@ -378,7 +413,8 @@ std::string encode_settings(const Settings& settings) {
         value["weight"] = *settings.body_weight_kg;
     }
     if (settings.weight_updated_at.has_value()) {
-        value["weightUpdatedAt"] = *settings.weight_updated_at;
+        write_optional_stamp(value, "weightUpdatedAt",
+                             settings.weight_updated_at, "settings", "");
     }
     if (settings.birth_year.has_value()) {
         if (*settings.birth_year < 1900 || *settings.birth_year > 2200) {
@@ -387,7 +423,8 @@ std::string encode_settings(const Settings& settings) {
         value["birthYear"] = *settings.birth_year;
     }
     if (settings.birth_year_updated_at.has_value()) {
-        value["birthYearUpdatedAt"] = *settings.birth_year_updated_at;
+        write_optional_stamp(value, "birthYearUpdatedAt",
+                             settings.birth_year_updated_at, "settings", "");
     }
     if (settings.pk_params_json.has_value()) {
         const json params =
@@ -395,7 +432,8 @@ std::string encode_settings(const Settings& settings) {
         value["pkParams"] = params;
     }
     if (settings.pk_params_updated_at.has_value()) {
-        value["pkParamsUpdatedAt"] = *settings.pk_params_updated_at;
+        write_optional_stamp(value, "pkParamsUpdatedAt",
+                             settings.pk_params_updated_at, "settings", "");
     }
     check_calibration(settings.calibration_method,
                       settings.calibration_history_mode, "settings", "");
@@ -403,6 +441,9 @@ std::string encode_settings(const Settings& settings) {
         {"method", normalized_calibration_method(settings.calibration_method)},
         {"historyMode", settings.calibration_history_mode},
     };
+    if (settings.updated_at < 0) {
+        fail("settings", "", "updatedAt", "must not be negative");
+    }
     value["updatedAt"] = settings.updated_at;
     return canonical(value);
 }
@@ -522,8 +563,9 @@ std::vector<Preference> decode_preferences(oyama::string_view text) {
 
 std::string encode_dose_event(const DoseEvent& event) {
     const std::string kind = "dose_event";
-    if (event.id.empty() || !is_uuid(event.id)) {
-        fail(kind, event.id, "id", "must be a canonical UUID");
+    const std::string id = canonical_uuid(event.id);
+    if (id.empty()) {
+        fail(kind, event.id, "id", "must be a UUID");
     }
     if (!contains(kRoutes, event.route)) {
         fail(kind, event.id, "route", "is not a known route");
@@ -539,9 +581,12 @@ std::string encode_dose_event(const DoseEvent& event) {
         event.dose_mg > kDoseMax) {
         fail(kind, event.id, "doseMG", "is out of range");
     }
+    if (event.created_at < 0) {
+        fail(kind, event.id, "createdAt", "must not be negative");
+    }
     const json extras = parse_object(event.extras_json, kind, event.id);
     json value = {
-        {"id", event.id},
+        {"id", id},
         {"mode", to_string(event.mode)},
         {"route", event.route},
         {"ester", event.ester},
@@ -551,7 +596,7 @@ std::string encode_dose_event(const DoseEvent& event) {
         {"createdAt", event.created_at},
     };
     if (event.updated_at.has_value()) {
-        value["updatedAt"] = *event.updated_at;
+        write_optional_stamp(value, "updatedAt", event.updated_at, kind, id);
     }
     return canonical(value);
 }
@@ -584,8 +629,9 @@ DoseEvent decode_dose_event(oyama::string_view text) {
 
 std::string encode_lab_result(const LabResult& result) {
     const std::string kind = "lab_result";
-    if (result.id.empty() || !is_uuid(result.id)) {
-        fail(kind, result.id, "id", "must be a canonical UUID");
+    const std::string id = canonical_uuid(result.id);
+    if (id.empty()) {
+        fail(kind, result.id, "id", "must be a UUID");
     }
     if (!std::isfinite(result.time_h) || result.time_h < 0.0 ||
         result.time_h > kTimeMax) {
@@ -600,8 +646,11 @@ std::string encode_lab_result(const LabResult& result) {
     if (!contains(kAssays, result.assay)) {
         fail(kind, result.id, "assay", "is not a known assay");
     }
+    if (result.created_at < 0) {
+        fail(kind, result.id, "createdAt", "must not be negative");
+    }
     json value = {
-        {"id", result.id},
+        {"id", id},
         {"mode", to_string(result.mode)},
         {"timeH", result.time_h},
         {"concValue", result.value},
@@ -610,7 +659,7 @@ std::string encode_lab_result(const LabResult& result) {
         {"createdAt", result.created_at},
     };
     if (result.updated_at.has_value()) {
-        value["updatedAt"] = *result.updated_at;
+        write_optional_stamp(value, "updatedAt", result.updated_at, kind, id);
     }
     return canonical(value);
 }
@@ -647,15 +696,23 @@ LabResult decode_lab_result(oyama::string_view text) {
 std::string encode_json_record(const JsonRecord& record,
                                JsonRecordKind record_kind) {
     const std::string kind = kind_name(record_kind);
-    if (record.id.empty() || !is_uuid(record.id)) {
-        fail(kind, record.id, "id", "must be a canonical UUID");
+    const std::string id = canonical_uuid(record.id);
+    if (id.empty()) {
+        fail(kind, record.id, "id", "must be a UUID");
     }
     json payload = parse_object(record.payload_json, kind, record.id);
     validate_json_payload(payload, record_kind, kind, record.id);
-    payload["id"] = record.id;
+    payload["id"] = id;
     payload["mode"] = to_string(record.mode);
     if (record.updated_at.has_value()) {
-        payload["updatedAt"] = *record.updated_at;
+        if (*record.updated_at < 0) {
+            fail(kind, id, "updatedAt", "must not be negative");
+        }
+        if (*record.updated_at > 0) {
+            payload["updatedAt"] = *record.updated_at;
+        } else {
+            payload.erase("updatedAt");
+        }
     } else {
         payload.erase("updatedAt");
     }
@@ -679,16 +736,17 @@ std::string encode_tombstone(const Tombstone& tombstone) {
     if (tombstone.kind.empty() || tombstone.kind.size() > 64) {
         fail("tombstone", tombstone.record_id, "kind", "is invalid");
     }
-    if (!is_uuid(tombstone.record_id)) {
+    const std::string record_id = canonical_uuid(tombstone.record_id);
+    if (record_id.empty()) {
         fail("tombstone", tombstone.record_id, "recordId",
-             "must be a canonical UUID");
+             "must be a UUID");
     }
     if (tombstone.deleted_at < 0) {
         fail("tombstone", tombstone.record_id, "deletedAt",
              "must not be negative");
     }
     return canonical(json{{"kind", tombstone.kind},
-                          {"recordId", tombstone.record_id},
+                          {"recordId", record_id},
                           {"deletedAt", tombstone.deleted_at}});
 }
 
@@ -700,11 +758,11 @@ Tombstone decode_tombstone(oyama::string_view text) {
     if (tombstone.kind.empty() || tombstone.kind.size() > 64) {
         fail("tombstone", "", "kind", "is invalid");
     }
-    tombstone.record_id =
+    const std::string record_id =
         required_string(value, "recordId", "tombstone", "");
-    if (!is_uuid(tombstone.record_id)) {
-        fail("tombstone", tombstone.record_id, "recordId",
-             "must be a canonical UUID");
+    tombstone.record_id = canonical_uuid(record_id);
+    if (tombstone.record_id.empty()) {
+        fail("tombstone", record_id, "recordId", "must be a UUID");
     }
     tombstone.deleted_at =
         required_integer(value, "deletedAt", "tombstone", tombstone.record_id);

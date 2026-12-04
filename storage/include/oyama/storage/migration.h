@@ -33,6 +33,14 @@ struct MigrationStatus {
           checksum_matches(c), applied_at(std::move(t)) {}
 };
 
+/// True when the directory can be trusted as a migration source: a missing
+/// path is allowed (the caller reports it), an existing path must be a
+/// non-symlink directory owned by the current user or root that is not
+/// writable by group or others.  MigrationRunner re-checks the opened
+/// directory and each migration file by descriptor.
+OYAMA_NODISCARD bool migrations_directory_is_safe(
+    const oyama::fs::path& directory);
+
 /// Forward-only migration runner for storage/migrations/NNNN_name.sql.
 /// Migrations are applied in one transaction under a PostgreSQL advisory lock;
 /// applied checksums are verified on every run so silently edited history is

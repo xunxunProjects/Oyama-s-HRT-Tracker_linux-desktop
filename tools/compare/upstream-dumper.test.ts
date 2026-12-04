@@ -61,6 +61,10 @@ scenario('oral_e2_cpa', [
     ev(Route.oral, Ester.E2, 2, at(-24)),
     ev(Route.oral, Ester.CPA, 50, at(-24)),
 ]);
+scenario('t_oral_tu', [ev(Route.oral, Ester.TU, 40, at(-24))]);
+scenario('cpa_gel_400', [
+    ev(Route.gel, Ester.CPA, 50, at(-12), { [ExtraKey.gelSite]: 0 }),
+], 400);
 scenario('sublingual_default', [ev(Route.sublingual, Ester.E2, 2, at(-6))]);
 scenario('sublingual_custom_theta', [
     ev(Route.sublingual, Ester.E2, 2, at(-6), { [ExtraKey.sublingualTheta]: 0.6 }),

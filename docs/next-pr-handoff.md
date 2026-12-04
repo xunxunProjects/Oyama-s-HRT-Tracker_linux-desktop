@@ -87,8 +87,6 @@ These were accepted as Minor findings and intentionally deferred:
   (currently starts at offset 4).
 - Add a CPU-feature-masked test for the AES-NI-less XChaCha fallback; the
   current host cannot exercise that runtime branch.
-- Verify FreeBSD/OpenBSD process-dump hardening (`procctl`) and directory
-  `fsync` semantics on real BSD hosts or VMs.
 - Consider making the idle-lock duration configurable; the spec left this to
   the builder.
 - Add an automated test for the `LegacyMigrationWorker` target-pending branch;
@@ -103,7 +101,7 @@ These were accepted as Minor findings and intentionally deferred:
 - Backup import/export UI.
 - Apply PK calibration to the curve; the current shell stores the calibration
   method/history but does not use it in the simulation.
-- Packaging, installers, and a BSD/X11/Wayland test matrix.
+- Packaging, installers, and an X11/Wayland test matrix.
 - Single-instance guard, tray integration, and desktop notifications.
 - Full upstream UI parity and final visual review on a compositor.
 

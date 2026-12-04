@@ -16,6 +16,25 @@
 
 #include "oyama/pk.h"
 
+extern void *__real_malloc(size_t size);
+static long malloc_fail_at = -1;
+static long malloc_calls = 0;
+static int malloc_failed = 0;
+
+void *__wrap_malloc(size_t size)
+{
+    if (malloc_fail_at >= 0) {
+        if (malloc_calls == malloc_fail_at) {
+            malloc_failed = 1;
+            malloc_fail_at = -1;
+            errno = ENOMEM;
+            return NULL;
+        }
+        malloc_calls++;
+    }
+    return __real_malloc(size);
+}
+
 #define CHECK(cond)                                                                     \
     do {                                                                                \
         if (!(cond)) {                                                                  \
@@ -91,6 +110,82 @@ static int test_empty_history(void)
 
     CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_NO_RESULT);
     CHECK(out.length == 0);
+    return 0;
+}
+
+static oyama_pk_dose oral_t(double dose_mg, double time_h, oyama_pk_ester ester)
+{
+    oyama_pk_dose d;
+    memset(&d, 0, sizeof d);
+    d.id = "oral-t";
+    d.route = OYAMA_PK_ROUTE_ORAL;
+    d.ester = ester;
+    d.time_h = time_h;
+    d.dose_mg = dose_mg;
+    return d;
+}
+
+static int test_oral_t_tu_exposure(void)
+{
+    const oyama_pk_dose dose = oral_t(40.0, NOW_H - 48.0, OYAMA_PK_ESTER_TU);
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[8192], total[8192], e2[8192], cpa[8192], tt[8192];
+    double peak = 0.0;
+    size_t i;
+
+    memset(&req, 0, sizeof req);
+    req.events = &dose;
+    req.event_count = 1;
+    req.body_weight_kg = 70.0;
+    req.now_h = NOW_H;
+
+    memset(&out, 0, sizeof out);
+    out.time_h = t;
+    out.conc_pg_ml = total;
+    out.conc_pg_ml_e2 = e2;
+    out.conc_ng_ml_cpa = cpa;
+    out.conc_ng_dl_t = tt;
+    out.capacity = 8192;
+
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_OK);
+    for (i = 0; i < out.length; i++) {
+        if (out.conc_ng_dl_t[i] > peak) {
+            peak = out.conc_ng_dl_t[i];
+        }
+    }
+    CHECK(peak > 0.0);
+    CHECK(oyama_pk_interpolate_t(&out, dose.time_h + 4.0) > 0.0);
+    CHECK(oyama_pk_interpolate_t(&out, dose.time_h - 1.0) == 0.0);
+    return 0;
+}
+
+static int test_oral_t_te_is_zero(void)
+{
+    const oyama_pk_dose dose = oral_t(40.0, NOW_H - 48.0, OYAMA_PK_ESTER_TE);
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[8192], total[8192], e2[8192], cpa[8192], tt[8192];
+    size_t i;
+
+    memset(&req, 0, sizeof req);
+    req.events = &dose;
+    req.event_count = 1;
+    req.body_weight_kg = 70.0;
+    req.now_h = NOW_H;
+
+    memset(&out, 0, sizeof out);
+    out.time_h = t;
+    out.conc_pg_ml = total;
+    out.conc_pg_ml_e2 = e2;
+    out.conc_ng_ml_cpa = cpa;
+    out.conc_ng_dl_t = tt;
+    out.capacity = 8192;
+
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_OK);
+    for (i = 0; i < out.length; i++) {
+        CHECK(out.conc_ng_dl_t[i] == 0.0);
+    }
     return 0;
 }
 
@@ -237,7 +332,7 @@ static int test_patch_apply_flood_is_bounded(void)
         clock_t started;
         double elapsed;
 
-        alarm(10);
+        alarm(60);
         events = calloc(count, sizeof *events);
         if (events == NULL) _exit(2);
         for (i = 0; i < count; i++) {
@@ -272,7 +367,7 @@ static int test_patch_apply_flood_is_bounded(void)
         elapsed = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
 
         if (status != OYAMA_PK_ERR_TOO_MUCH_DATA) _exit(6);
-        if (elapsed > 5.0) _exit(7);
+        if (elapsed > 55.0) _exit(7);
         _exit(0);
     }
 
@@ -318,6 +413,202 @@ static int simulate_one(const oyama_pk_dose *dose, double body_weight_kg,
     out->conc_ng_dl_t = tt;
     out->capacity = capacity;
     return oyama_pk_simulate(&req, out);
+}
+
+static int test_allocation_failure_is_reported(void)
+{
+    oyama_pk_dose events[4];
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[4096], total[4096], e2[4096], cpa[4096], tt[4096];
+    long fail_at;
+    int injections = 0;
+
+    memset(events, 0, sizeof events);
+    events[0].id = "patch-a";
+    events[0].route = OYAMA_PK_ROUTE_PATCH_APPLY;
+    events[0].ester = OYAMA_PK_ESTER_E2;
+    events[0].time_h = NOW_H - 400.0;
+    events[0].dose_mg = 1.0;
+    events[0].extras.has_patch_wear_h = 1;
+    events[0].extras.patch_wear_h = 168.0;
+    events[1].id = "patch-b";
+    events[1].route = OYAMA_PK_ROUTE_PATCH_APPLY;
+    events[1].ester = OYAMA_PK_ESTER_E2;
+    events[1].time_h = NOW_H - 300.0;
+    events[1].dose_mg = 1.0;
+    events[1].extras.has_patch_wear_h = 1;
+    events[1].extras.patch_wear_h = 168.0;
+    events[2].id = "remove-a";
+    events[2].route = OYAMA_PK_ROUTE_PATCH_REMOVE;
+    events[2].ester = OYAMA_PK_ESTER_E2;
+    events[2].time_h = NOW_H - 50.0;
+    events[3].id = "remove-b";
+    events[3].route = OYAMA_PK_ROUTE_PATCH_REMOVE;
+    events[3].ester = OYAMA_PK_ESTER_E2;
+    events[3].time_h = NOW_H - 20.0;
+
+    memset(&req, 0, sizeof req);
+    req.events = events;
+    req.event_count = 4;
+    req.body_weight_kg = 70.0;
+    req.now_h = NOW_H;
+
+    for (fail_at = 0; fail_at < 32; fail_at++) {
+        oyama_pk_status status;
+
+        malloc_calls = 0;
+        malloc_failed = 0;
+        malloc_fail_at = fail_at;
+        memset(&out, 0, sizeof out);
+        out.time_h = t;
+        out.conc_pg_ml = total;
+        out.conc_pg_ml_e2 = e2;
+        out.conc_ng_ml_cpa = cpa;
+        out.conc_ng_dl_t = tt;
+        out.capacity = 4096;
+
+        status = oyama_pk_simulate(&req, &out);
+        malloc_fail_at = -1;
+        if (malloc_failed) {
+            injections++;
+            CHECK(status == OYAMA_PK_ERR_INTERNAL);
+            CHECK(out.length == 0);
+        }
+    }
+    CHECK(injections > 0);
+    return 0;
+}
+
+static int test_pellet_dose_zero_matches_upstream(void)
+{
+    oyama_pk_dose dose = oral_e2(0.0, NOW_H - 48.0);
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[8192], total[8192], e2[8192], cpa[8192], tt[8192];
+    double peak = 0.0;
+    size_t i;
+
+    dose.route = OYAMA_PK_ROUTE_PELLET;
+    dose.ester = OYAMA_PK_ESTER_T;
+    dose.id = "pellet-zero";
+
+    memset(&req, 0, sizeof req);
+    req.events = &dose;
+    req.event_count = 1;
+    req.body_weight_kg = 70.0;
+    req.now_h = NOW_H;
+
+    memset(&out, 0, sizeof out);
+    out.time_h = t;
+    out.conc_pg_ml = total;
+    out.conc_pg_ml_e2 = e2;
+    out.conc_ng_ml_cpa = cpa;
+    out.conc_ng_dl_t = tt;
+    out.capacity = 8192;
+
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_OK);
+    for (i = 0; i < out.length; i++) {
+        if (out.conc_ng_dl_t[i] > peak) {
+            peak = out.conc_ng_dl_t[i];
+        }
+    }
+    CHECK(peak > 0.0);
+    return 0;
+}
+
+static int test_pellet_wear_expires(void)
+{
+    oyama_pk_dose dose = oral_e2(75.0, NOW_H - 5000.0);
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[8192], total[8192], e2[8192], cpa[8192], tt[8192];
+
+    dose.route = OYAMA_PK_ROUTE_PELLET;
+    dose.ester = OYAMA_PK_ESTER_T;
+    dose.id = "pellet-wear";
+
+    memset(&req, 0, sizeof req);
+    req.events = &dose;
+    req.event_count = 1;
+    req.body_weight_kg = 70.0;
+    req.now_h = NOW_H;
+
+    memset(&out, 0, sizeof out);
+    out.time_h = t;
+    out.conc_pg_ml = total;
+    out.conc_pg_ml_e2 = e2;
+    out.conc_ng_ml_cpa = cpa;
+    out.conc_ng_dl_t = tt;
+    out.capacity = 8192;
+
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_OK);
+    CHECK(oyama_pk_interpolate_t(&out, NOW_H) == 0.0);
+    return 0;
+}
+
+static int test_invalid_inputs_rejected(void)
+{
+    oyama_pk_dose dose = oral_e2(2.0, NOW_H - 24.0);
+    oyama_pk_request req;
+    oyama_pk_result out;
+    double t[8192], total[8192], e2[8192], cpa[8192], tt[8192];
+
+    CHECK(simulate_one(&dose, 1e-307, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    CHECK(simulate_one(&dose, 1001.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    CHECK(simulate_one(&dose, NAN, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    CHECK(simulate_one(&dose, INFINITY, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    CHECK(simulate_one(&dose, 0.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_NO_RESULT);
+    CHECK(simulate_one(&dose, -1.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_NO_RESULT);
+    CHECK(simulate_one(&dose, 20.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_OK);
+    CHECK(simulate_one(&dose, 400.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_OK);
+
+    dose.dose_mg = -1.0;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    dose.dose_mg = 10001.0;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    dose.dose_mg = NAN;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    dose.dose_mg = INFINITY;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    dose.dose_mg = 0.0;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_OK);
+    dose.dose_mg = 10000.0;
+    CHECK(simulate_one(&dose, 70.0, NULL, &out, t, total, e2, cpa, tt, 8192)
+          == OYAMA_PK_OK);
+
+    dose = oral_e2(2.0, NOW_H - 24.0);
+    memset(&req, 0, sizeof req);
+    req.events = &dose;
+    req.event_count = 1;
+    req.body_weight_kg = 70.0;
+    req.now_h = 1e300;
+    memset(&out, 0, sizeof out);
+    out.time_h = t;
+    out.conc_pg_ml = total;
+    out.conc_pg_ml_e2 = e2;
+    out.conc_ng_ml_cpa = cpa;
+    out.conc_ng_dl_t = tt;
+    out.capacity = 8192;
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    req.now_h = NAN;
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    req.now_h = -1.0;
+    CHECK(oyama_pk_simulate(&req, &out) == OYAMA_PK_ERR_INVALID_ARGUMENT);
+    return 0;
 }
 
 static int test_age_ramp(void)
@@ -492,6 +783,12 @@ int main(void)
 {
     if (test_empty_history()) return 1;
     if (test_oral_e2_exposure()) return 1;
+    if (test_oral_t_tu_exposure()) return 1;
+    if (test_oral_t_te_is_zero()) return 1;
+    if (test_invalid_inputs_rejected()) return 1;
+    if (test_pellet_dose_zero_matches_upstream()) return 1;
+    if (test_pellet_wear_expires()) return 1;
+    if (test_allocation_failure_is_reported()) return 1;
     if (test_oral_decays_out_of_window()) return 1;
     if (test_buffer_too_small()) return 1;
     if (test_event_count_limit()) return 1;

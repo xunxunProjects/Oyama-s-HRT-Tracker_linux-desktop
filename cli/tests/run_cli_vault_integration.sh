@@ -88,7 +88,7 @@ fi
 grep -q 'vault setup' "$workdir/uninitialized.err"
 
 printf '%s\n' "$phrase" | run_cli vault setup --phrase-stdin \
-    --kdf-ops 1 --kdf-mem 8388608 >"$workdir/setup.out"
+    --kdf-ops 1 --kdf-mem 8388608 --allow-weak-kdf >"$workdir/setup.out"
 if grep -q "$phrase" "$workdir/setup.out"; then
     fail "vault setup echoed the supplied phrase"
 fi
@@ -130,7 +130,7 @@ if grep -q 'plaintext health data' <<<"$export_output"; then
     fail "default encrypted export printed the plaintext warning"
 fi
 test "$(dd if="$sealed" bs=1 count=8 2>/dev/null)" = "OYAMAEBK"
-sealed_mode="$(stat -c %a "$sealed" 2>/dev/null || stat -f %Lp "$sealed")"
+sealed_mode="$(stat -c %a "$sealed")"
 test "$sealed_mode" = "600"
 
 preview_output="$(run_unlocked backup preview "$sealed")"
@@ -142,7 +142,7 @@ plain_output="$(run_unlocked backup export "$plain" --plaintext)"
 grep -q "plaintext health data" <<<"$plain_output"
 grep -q '"format":"oyama-hrt-complete-backup"' "$plain"
 grep -q '"mode":"transfem"' "$plain"
-plain_mode="$(stat -c %a "$plain" 2>/dev/null || stat -f %Lp "$plain")"
+plain_mode="$(stat -c %a "$plain")"
 test "$plain_mode" = "600"
 
 printf '%s\n%s\n' "$phrase" "$new_phrase" | \

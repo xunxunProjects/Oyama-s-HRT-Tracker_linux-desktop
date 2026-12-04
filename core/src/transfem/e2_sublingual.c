@@ -5,14 +5,6 @@
 #include <math.h>
 #include <string.h>
 
-static int gel_site_index(const oyama_pk_extras *extras)
-{
-    long site = (long)round((double)extras->gel_site);
-    if (site < 0) site = 0;
-    if (site > 2) site = 2;
-    return (int)site;
-}
-
 static double sublingual_theta(const oyama_pk_extras *extras, const oyama_pk_params *p)
 {
     double theta = p->e2_sl_standard;

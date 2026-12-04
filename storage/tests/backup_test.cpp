@@ -189,6 +189,7 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     const auto dir = make_temp_dir();
 
     VaultDoseEventRepository events(vault);
+    VaultTombstoneRepository tombs(vault);
     DoseEvent dose;
     dose.id = kEventA;
     dose.mode = Mode::Transfem;
@@ -197,6 +198,7 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     dose.time_h = 100.0;
     dose.dose_mg = 2.0;
     dose.updated_at = 4000;
+    dose.created_at = 1234;
     events.upsert(dose);
 
     VaultLabResultRepository labs(vault);
@@ -208,6 +210,7 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     lab.unit = "pg/ml";
     lab.assay = "lcms";
     lab.updated_at = 4000;
+    lab.created_at = 2345;
     labs.upsert(lab);
 
     VaultSettingsRepository settings(vault);
@@ -230,6 +233,7 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     preferences.set({"app-theme", R"("dark")", 7000});
     preferences.set({"custom-key", R"({"x":1})", 8000});
     preferences.set({"app-show-prediction", "true", 9000});
+    preferences.set({"ui-mode", R"("transmasc")", 9100});
 
     const auto json_text = export_backup_json(vault, now);
     check(json_text.find("\"format\":\"oyama-hrt-complete-backup\"") !=
@@ -278,6 +282,12 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     }
 
     const auto exported_root = json::parse(json_text);
+    check(exported_root["modes"]["transfem"]["events"][0].value("createdAt",
+                                                                0) == 1234,
+          "event createdAt is exported");
+    check(exported_root["modes"]["transfem"]["labResults"][0].value(
+              "createdAt", 0) == 2345,
+          "lab createdAt is exported");
     const auto& exported_template =
         exported_root["modes"]["transfem"]["doseTemplates"][0];
     check(!exported_template.contains("mode"),
@@ -290,6 +300,127 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     check(self_import.applied, "same-vault import applies");
     check(templates.get(template_record.id).has_value(),
           "same-vault import keeps the template");
+
+    const std::string upper_id = "ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF";
+    DoseEvent upper_dose{upper_id, Mode::Transfem, "oral", "E2", 200.0, 2.0,
+                         "{}", 4000, 1};
+    events.upsert(upper_dose);
+    const auto upper_export = dir / "upper-export.json";
+    export_backup(vault, upper_export, now);
+    auto upper_bundle = read_json(upper_export);
+    for (auto& entry : upper_bundle["modes"]["transfem"]["events"]) {
+        if (entry["id"] == "abcdefab-cdef-4abc-8def-abcdefabcdef") {
+            entry["id"] = upper_id;
+            entry["updatedAt"] = 1000;
+            entry["doseMG"] = 9.0;
+        }
+    }
+    write_file(upper_export, upper_bundle.dump());
+    const auto upper_import = import_backup(vault, upper_export, now, phrase);
+    check(upper_import.applied, "uppercase bundle imports");
+    const auto upper_loaded = events.get(upper_id);
+    check(upper_loaded.has_value() && upper_loaded->dose_mg == 2.0 &&
+              upper_loaded->updated_at == 4000,
+          "uppercase UUID does not bypass LWW");
+
+    auto conflict_bundle = read_json(upper_export);
+    for (auto& entry : conflict_bundle["modes"]["transfem"]["events"]) {
+        if (entry["id"] == kEventA) {
+            entry["updatedAt"] = 4000;
+            entry["doseMG"] = 9.0;
+        }
+    }
+    for (auto& entry : conflict_bundle["modes"]["transfem"]["labResults"]) {
+        if (entry["id"] == kLab) {
+            entry["updatedAt"] = 5000;
+            entry["concValue"] = 20.0;
+        }
+    }
+    const auto conflict_path = dir / "conflict.json";
+    write_file(conflict_path, conflict_bundle.dump());
+    const auto conflict_import = import_backup(vault, conflict_path, now, phrase);
+    check(std::find(conflict_import.preview.blocked.begin(),
+                    conflict_import.preview.blocked.end(),
+                    "transfem.events") != conflict_import.preview.blocked.end(),
+          "event conflict is reported in preview.blocked");
+    check(conflict_import.preview.stats.updated == 1,
+          "only the lab update is counted");
+    check(labs.get(kLab).has_value() && labs.get(kLab)->value == 20.0,
+          "lab update applied despite event conflict");
+    check(events.get(kEventA).has_value() &&
+              events.get(kEventA)->dose_mg == 2.0,
+          "event conflict keeps local");
+
+    const std::string lab_b_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    LabResult lab_b{lab_b_id, Mode::Transfem, 160.0, 50.0, "pg/ml", "lcms",
+                    4000, 1};
+    labs.upsert(lab_b);
+    const auto conflict2_path = dir / "conflict2.json";
+    export_backup(vault, conflict2_path, now);
+    auto conflict2 = read_json(conflict2_path);
+    for (auto& entry : conflict2["modes"]["transfem"]["labResults"]) {
+        if (entry["id"] == kLab) {
+            entry["updatedAt"] = 5000;
+            entry["concValue"] = 99.0;
+        }
+    }
+    conflict2["modes"]["transfem"]["deletions"]["labResults"] = {
+        {lab_b_id, 6000}};
+    conflict2["modes"]["transmasc"]["deletions"]["labResults"] = {
+        {lab_b_id, 6000}};
+    write_file(conflict2_path, conflict2.dump());
+    const auto conflict2_import =
+        import_backup(vault, conflict2_path, now, phrase);
+    check(std::find(conflict2_import.preview.blocked.begin(),
+                    conflict2_import.preview.blocked.end(),
+                    "transfem.labResults") !=
+              conflict2_import.preview.blocked.end(),
+          "lab conflict is reported in preview.blocked");
+    check(labs.get(lab_b_id).has_value(),
+          "blocked lab category keeps the local record");
+    const auto all_tombstones = tombs.list();
+    check(std::none_of(all_tombstones.begin(), all_tombstones.end(),
+                       [&](const Tombstone& tombstone) {
+                           return tombstone.kind == "labResults" &&
+                                  tombstone.record_id == lab_b_id;
+                       }),
+          "blocked lab category does not persist a deletion");
+    check(conflict2_import.preview.stats.removed == 0,
+          "blocked lab category rolls back the removal count");
+
+    auto blocked_delete = read_json(exported);
+    blocked_delete["modes"]["transfem"]["events"].push_back(
+        {{"id", "bad-event-id"},
+         {"route", "oral"},
+         {"ester", "E2"},
+         {"timeH", 1.0},
+         {"doseMG", 20000.0},
+         {"extras", json::object()},
+         {"createdAt", 1}});
+    blocked_delete["modes"]["transfem"]["deletions"]["events"] = {
+        {kEventA, 5000}};
+    blocked_delete["modes"]["transmasc"]["deletions"]["events"] = {
+        {kEventA, 5000}};
+    const auto blocked_delete_path = dir / "blocked-delete.json";
+    write_file(blocked_delete_path, blocked_delete.dump());
+    const auto blocked_delete_preview =
+        preview_backup(vault, blocked_delete_path, now);
+    check(std::find(blocked_delete_preview.blocked.begin(),
+                    blocked_delete_preview.blocked.end(),
+                    "transfem.events") != blocked_delete_preview.blocked.end(),
+          "parse-blocked event category is reported");
+    const auto blocked_delete_import =
+        import_backup(vault, blocked_delete_path, now, phrase);
+    check(blocked_delete_import.applied,
+          "parse-blocked event category is skipped, not fatal");
+    check(events.get(kEventA).has_value(),
+          "parse-blocked category keeps the local dose");
+    check(std::none_of(tombs.list().begin(), tombs.list().end(),
+                       [&](const Tombstone& tombstone) {
+                           return tombstone.kind == "events" &&
+                                  tombstone.record_id == kEventA;
+                       }),
+          "parse-blocked category does not persist a deletion");
 
     const auto preview = preview_backup(vault, exported, now);
     check(preview.ok, "vault bundle previews");
@@ -318,6 +449,9 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
     check(prediction.has_value() && prediction->value_json == "true" &&
               prediction->updated_at == 9000,
           "unchanged preference key and stamp survive import");
+    const auto ui_mode = preferences.get("ui-mode");
+    check(ui_mode.has_value() && ui_mode->value_json == R"("transmasc")",
+          "ui-mode preference survives backup");
 
     vault.clear();
     check(vault.scan().empty(), "vault is empty before import");
@@ -334,6 +468,8 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
                     "vault dose keeps its payload");
         check(std::abs(restored_events.front().dose_mg - 2.0) < 1e-12,
               "vault dose keeps its amount");
+        check_equal(restored_events.front().created_at, std::int64_t{1234},
+                    "vault dose keeps createdAt");
     }
     const auto restored_lab = labs.get(kLab);
     check(restored_lab.has_value(), "vault lab returns");
@@ -342,12 +478,184 @@ void run_vault_backup_checks(const ConnectionConfig& config) {
                     "vault lab keeps its unit");
         check(std::abs(restored_lab->value - 180.0) < 1e-12,
               "vault lab keeps its value");
+        check_equal(restored_lab->created_at, std::int64_t{2345},
+                    "vault lab keeps createdAt");
     }
     check(settings.get().body_weight_kg.has_value() &&
               std::abs(*settings.get().body_weight_kg - 70.0) < 1e-12,
           "vault settings return");
     check(export_backup_json(vault, now) == json_text,
           "vault export round-trips identically");
+
+    auto duplicate = read_json(exported);
+    duplicate["modes"]["transmasc"]["events"] =
+        json::array({duplicate["modes"]["transfem"]["events"][0]});
+    const auto duplicate_path = dir / "vault-duplicate.json";
+    write_file(duplicate_path, duplicate.dump());
+    const auto duplicate_preview =
+        preview_backup(vault, duplicate_path, now);
+    check(!duplicate_preview.ok,
+          "duplicate UUID makes the preview invalid");
+    check(std::any_of(duplicate_preview.errors.begin(),
+                      duplicate_preview.errors.end(),
+                      [](const std::string& error) {
+                          return error.find("duplicate") != std::string::npos;
+                      }),
+          "duplicate UUID names the conflict");
+    bool duplicate_import_rejected = false;
+    try {
+        (void)import_backup(vault, duplicate_path, now, phrase);
+    } catch (const Error&) {
+        duplicate_import_rejected = true;
+    }
+    check(duplicate_import_rejected, "duplicate UUID import is rejected");
+
+    auto invalid_records = read_json(exported);
+    const std::string bad_template_id =
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    invalid_records["modes"]["transfem"]["doseTemplates"].push_back(
+        {{"id", bad_template_id},
+         {"name", "bad"},
+         {"route", "injection"},
+         {"ester", "EV"},
+         {"doseMG", 20000.0},
+         {"extras", json::object()},
+         {"createdAt", 1}});
+    const std::string bad_supply_id =
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    invalid_records["modes"]["transfem"]["supplies"].push_back(
+        {{"id", bad_supply_id},
+         {"route", "injection"},
+         {"ester", "EV"},
+         {"pack",
+          {{"kind", "vial"}, {"ml", 10.0}, {"mgPerMl", 40.0},
+           {"bogus", 1}}},
+         {"count", 1.0},
+         {"startedAt", 1}});
+    const auto invalid_path = dir / "vault-invalid-records.json";
+    write_file(invalid_path, invalid_records.dump());
+    const auto invalid_preview = preview_backup(vault, invalid_path, now);
+    check(std::find(invalid_preview.blocked.begin(),
+                    invalid_preview.blocked.end(),
+                    "transfem.doseTemplates") !=
+              invalid_preview.blocked.end(),
+          "invalid template blocks its category in preview");
+    check(std::find(invalid_preview.blocked.begin(),
+                    invalid_preview.blocked.end(),
+                    "transfem.supplies") != invalid_preview.blocked.end(),
+          "invalid supply blocks its category in preview");
+    const auto invalid_import =
+        import_backup(vault, invalid_path, now, phrase);
+    check(invalid_import.applied,
+          "invalid categories are skipped, not fatal");
+    VaultJsonRecordRepository supplies(vault, JsonRecordKind::Supply);
+    check(!templates.get(bad_template_id).has_value(),
+          "bad template is not imported");
+    check(!supplies.get(bad_supply_id).has_value(),
+          "bad supply is not imported");
+
+    auto negative_created = read_json(exported);
+    const std::string neg_template_id =
+        "abababab-abab-4bab-8bab-abababababab";
+    negative_created["modes"]["transfem"]["doseTemplates"].push_back(
+        {{"id", neg_template_id},
+         {"name", "neg"},
+         {"route", "injection"},
+         {"ester", "EV"},
+         {"doseMG", 2.0},
+         {"extras", json::object()},
+         {"createdAt", -1}});
+    const std::string neg_quick_id =
+        "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd";
+    negative_created["modes"]["transfem"]["quickDoses"].push_back(
+        {{"id", neg_quick_id},
+         {"route", "oral"},
+         {"ester", "E2"},
+         {"value", 1.0},
+         {"createdAt", -1}});
+    const auto negative_created_path = dir / "negative-created.json";
+    write_file(negative_created_path, negative_created.dump());
+    const auto negative_created_preview =
+        preview_backup(vault, negative_created_path, now);
+    check(std::find(negative_created_preview.blocked.begin(),
+                    negative_created_preview.blocked.end(),
+                    "transfem.doseTemplates") !=
+              negative_created_preview.blocked.end(),
+          "negative template createdAt blocks its category");
+    check(std::find(negative_created_preview.blocked.begin(),
+                    negative_created_preview.blocked.end(),
+                    "transfem.quickDoses") !=
+              negative_created_preview.blocked.end(),
+          "negative quick createdAt blocks its category");
+    bool negative_imported = false;
+    try {
+        negative_imported =
+            import_backup(vault, negative_created_path, now, phrase).applied;
+    } catch (const std::exception&) {
+        negative_imported = false;
+    }
+    check(negative_imported,
+          "negative createdAt categories are skipped, not fatal");
+    check(!templates.get(neg_template_id).has_value(),
+          "negative template is not imported");
+    VaultJsonRecordRepository quick_repo(vault, JsonRecordKind::QuickDose);
+    check(!quick_repo.get(neg_quick_id).has_value(),
+          "negative quick dose is not imported");
+
+    const std::string zero_id = "99999999-9999-4999-8999-999999999999";
+    vault.put(VaultRecord{
+        zero_id, "dose_event", 0,
+        json{{"id", zero_id},
+             {"mode", "transfem"},
+             {"route", "oral"},
+             {"ester", "E2"},
+             {"timeH", 1.0},
+             {"doseMG", 1.0},
+             {"extras", json::object()},
+             {"createdAt", 1},
+             {"updatedAt", 0}}
+            .dump(2, ' ', false)});
+    const auto zero_path = dir / "zero-stamp.json";
+    export_backup(vault, zero_path, now);
+    auto zero_root = read_json(zero_path);
+    bool zero_found = false;
+    for (const auto& entry :
+         zero_root["modes"]["transfem"]["events"]) {
+        if (entry["id"] != zero_id) {
+            continue;
+        }
+        zero_found = true;
+        check(entry.value("updatedAt", 0) == 1,
+              "zero event stamp is normalized on export");
+    }
+    check(zero_found, "zero-stamp event is exported");
+    const auto zero_preview = preview_backup(vault, zero_path, now);
+    check(zero_preview.ok, "zero-stamp event backup previews");
+    check(std::find(zero_preview.blocked.begin(),
+                    zero_preview.blocked.end(),
+                    "transfem.events") == zero_preview.blocked.end(),
+          "zero event stamp does not block events");
+    const auto zero_import = import_backup(vault, zero_path, now, phrase);
+    check(zero_import.applied, "zero-stamp event backup imports");
+    const auto zero_loaded = events.get(zero_id);
+    check(zero_loaded.has_value() && zero_loaded->updated_at == 1,
+          "zero event stamp is repaired on import");
+    (void)vault.remove(zero_id);
+
+    const std::string settings_id =
+        "00000000-0000-0000-0000-000000000001";
+    vault.put(VaultRecord{
+        settings_id, "settings", 1,
+        R"({"weight":70,"weightUpdatedAt":0,"calibration":{"method":"mipd","historyMode":"retrospective"},"updatedAt":1})"});
+    const auto settings_zero_path = dir / "zero-settings.json";
+    export_backup(vault, settings_zero_path, now);
+    const auto settings_zero_root = read_json(settings_zero_path);
+    check(!settings_zero_root.contains("weightUpdatedAt"),
+          "zero weight stamp is omitted on export");
+    const auto settings_zero_preview =
+        preview_backup(vault, settings_zero_path, now);
+    check(settings_zero_preview.ok,
+          "zero weight stamp backup previews");
 
     const auto before_invalid = export_backup_json(vault, now);
     const auto bad = dir / "vault-bad.json";
@@ -606,6 +914,14 @@ void test_input_limits() {
     const auto dir = make_temp_dir();
     const std::int64_t now = 5000;
     std::string message;
+
+    bool size_threw = false;
+    try {
+        validate_backup_size(kMaxBackupFileBytes + 1);
+    } catch (const Error&) {
+        size_threw = true;
+    }
+    check(size_threw, "export refuses a payload above the backup cap");
 
     const auto fifo = dir / "probe.fifo";
     check(::mkfifo(fifo.c_str(), 0600) == 0, "FIFO fixture is created");

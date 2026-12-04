@@ -35,7 +35,10 @@ struct ConnectionConfig {
 
     OYAMA_NODISCARD static std::vector<std::string> candidate_socket_dirs(int port);
 
-    /// Returns the first candidate directory containing the server socket.
+    /// Returns the first candidate directory containing a Unix socket named
+    /// `.s.PGSQL.<port>`.  A regular file or symlink is not accepted, and
+    /// `/tmp` is never auto-discovered; pass `--socket-dir` explicitly for a
+    /// non-standard location.
     OYAMA_NODISCARD static oyama::optional<std::string> find_socket_dir(int port);
 };
 

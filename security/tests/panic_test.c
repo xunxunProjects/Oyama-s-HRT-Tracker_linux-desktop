@@ -40,18 +40,30 @@ int main(void) {
     check(oyama_panic_set_hotkey(p, "ctrl+alt+p") == OYAMA_VAULT_OK,
           "valid hotkey accepted");
 
-    /* idempotent start/stop */
-    check(oyama_panic_start(p) == OYAMA_VAULT_OK, "start");
-    check(oyama_panic_start(p) == OYAMA_VAULT_OK, "start idempotent");
-    check(oyama_panic_stop(p) == OYAMA_VAULT_OK, "stop");
-    check(oyama_panic_stop(p) == OYAMA_VAULT_OK, "stop idempotent");
+    /* start/stop are idempotent when a backend registers; an unavailable
+       backend must return UNSUPPORTED, never a false OK. */
+    const int started = oyama_panic_start(p);
+#if defined(OYAMA_PANIC_X11)
+    check(started == OYAMA_VAULT_OK ||
+              started == OYAMA_VAULT_ERR_UNSUPPORTED,
+          "X11 start returns OK or UNSUPPORTED");
+#else
+    check(started == OYAMA_VAULT_ERR_UNSUPPORTED,
+          "no panic backend must report UNSUPPORTED");
+#endif
+    if (started == OYAMA_VAULT_OK) {
+        check(oyama_panic_start(p) == OYAMA_VAULT_OK, "start idempotent");
+        check(oyama_panic_stop(p) == OYAMA_VAULT_OK, "stop");
+        check(oyama_panic_stop(p) == OYAMA_VAULT_OK, "stop idempotent");
+    } else {
+        check(oyama_panic_stop(p) == OYAMA_VAULT_OK,
+              "stop after unsupported start");
+    }
 
-    /* inject fires callback */
+    /* inject fires callback without a backend */
     injected = 0;
-    oyama_panic_start(p);
     oyama_panic_test_inject(p);
     check(injected == 1, "inject fires callback");
-    oyama_panic_stop(p);
 
     oyama_panic_destroy(p);
 

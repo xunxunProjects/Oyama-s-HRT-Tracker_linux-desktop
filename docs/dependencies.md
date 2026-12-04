@@ -1,10 +1,8 @@
 # Dependencies
 
-Oyama's HRT Tracker is a native Qt 6 / PostgreSQL desktop application. Linux,
-FreeBSD, OpenBSD, and NetBSD builds are produced separately on each platform;
-their binaries are not interchangeable. This page explains the dependencies used by
-the top-level `Makefile`; the finer CMake options are in the main
-[`README.md`](../README.md).
+Oyama's HRT Tracker is a native Qt 6 / PostgreSQL desktop application for
+Linux. This page explains the dependencies used by the top-level `Makefile`;
+the finer CMake options are in the main [`README.md`](../README.md).
 
 ## Common requirements
 
@@ -13,7 +11,7 @@ the top-level `Makefile`; the finer CMake options are in the main
 | CMake | 3.21+ | Configure and build |
 | Ninja | A current release | Default `Makefile` generator |
 | C compiler | C99 | PK core |
-| C++ compiler | C++11-compatible; default build requests C++20 | Desktop app, storage layer, and compatibility check |
+| C++ compiler | C++20 (required) | Desktop app, storage layer, and compatibility check |
 | PostgreSQL | 14+ | Database server and libpq |
 | libsodium | 1.0.18+ | Vault encryption (Argon2id, AES-GCM, XChaCha20-Poly1305) |
 | nlohmann/json | 3.11+ | Storage and backup JSON parsing |
@@ -44,6 +42,7 @@ manager. These are known-good starting points.
 
 ```sh
 sudo emerge --ask dev-build/cmake dev-build/ninja dev-db/postgresql \
+  dev-libs/libsodium dev-cpp/nlohmann_json media-fonts/noto-cjk \
   dev-qt/qtbase:6 dev-qt/qtdeclarative:6
 ```
 
@@ -51,6 +50,7 @@ sudo emerge --ask dev-build/cmake dev-build/ninja dev-db/postgresql \
 
 ```sh
 sudo pacman -S --needed cmake ninja postgresql postgresql-libs \
+  libsodium nlohmann-json noto-fonts-cjk \
   qt6-base qt6-declarative
 ```
 
@@ -58,67 +58,19 @@ sudo pacman -S --needed cmake ninja postgresql postgresql-libs \
 
 ```sh
 sudo apt install cmake ninja-build build-essential libpq-dev \
-  libsodium-dev nlohmann-json3-dev postgresql \
+  libsodium-dev nlohmann-json3-dev fonts-noto-cjk postgresql \
   qt6-base-dev qt6-declarative-dev
 ```
 
-### FreeBSD
-
-```sh
-sudo pkg install cmake ninja git-lite libsodium nlohmann-json \
-  postgresql18-client postgresql18-server \
-  qt6-base qt6-declarative noto-sc bash
-```
-
-`noto-sc` provides the Simplified Chinese UI font. A Plasma X11 session also
-needs `plasma6-kwin-x11`; `plasma6-kwin` alone provides only the Wayland
-compositor on FreeBSD.
-
-### NetBSD
-
-```sh
-su -
-export PKG_PATH=https://cdn.NetBSD.org/pub/pkgsrc/packages/NetBSD/x86_64/11.0_2026Q3/All
-pkg_add cmake ninja-build pkgconf libsodium nlohmann-json \
-  postgresql18-client postgresql18-server \
-  qt6-qtbase qt6-qtdeclarative noto-cjk-fonts bash
-```
-
-The pkgsrc repository path is release-specific. The example above is for
-NetBSD 11.0; use the matching `11.0_YYYYQn` directory for another release.
-NetBSD package archives use `.tgz` names but are XZ-compressed.
-
 Do not build or test as root: `initdb` refuses to run with root privileges.
-The full integration suite starts several PostgreSQL clusters at once. Raise
-the SysV semaphore limits before running `make test`, and persist them in
-`/etc/sysctl.conf` if the VM will run the suite repeatedly:
+The full integration suite starts several PostgreSQL clusters at once; raise
+the SysV semaphore limits first if your distribution ships small defaults:
 
 ```sh
-sysctl -w kern.ipc.semmni=128
-sysctl -w kern.ipc.semmns=1024
-sysctl -w kern.ipc.semmnu=256
+sudo sysctl -w kernel.sem="250 32000 32 128"
 ```
 
-### OpenBSD
-
-```sh
-doas pkg_add cmake ninja libsodium nlohmann-json \
-  postgresql-client postgresql-server \
-  qt6-qtbase qt6-qtdeclarative noto-cjk bash
-```
-
-OpenBSD package names vary by release and repository. Build natively on an
-OpenBSD host or VM; do not run PostgreSQL test clusters as root.
-
-`pkg_add` accepts package names, not ports paths. For example,
-`pkg_add textproc/nlohmann-json` fails with `file:textproc/: empty`; use
-`pkg_add nlohmann-json` instead.
-
-OpenBSD's base clang does not add `/usr/local/include` to the header search
-path. This project adds it in its OpenBSD CMake block, so the command above
-works as written. If you configure an older checkout or a custom build and see
-`nlohmann/json.hpp` not found, add
-`-DCMAKE_CXX_FLAGS="-I/usr/local/include"` to the CMake configure command.
+Persist that in `/etc/sysctl.d/` if the machine will run the suite repeatedly.
 
 ## Build and install
 
@@ -132,7 +84,7 @@ make SECURITY=0      # security profile off (debug only)
 make test-both       # build and test both security variants
 sudo make install    # install under /usr/local by default
 make PREFIX=/opt/oyama-hrt
-make package PACKAGE=dist/oyama-hrt-netbsd-amd64.tar.gz
+make package PACKAGE=dist/oyama-hrt-linux-amd64.tar.gz
 make clean
 ```
 
@@ -154,12 +106,11 @@ and no longer needs to be passed directly.
 
 ### Build profiles
 
-The default build uses Qt 6.4 (`OYAMA_QT_MAJOR=6`) and requests C++20. The
-0.6.0 tree keeps a C++11 compatibility baseline and a C++11 compile check
-(`storage_cxx11_compile`, `compat_test`). Select the Qt major with
-`-DOYAMA_QT_MAJOR=5` for the optional Qt 5.15.2 compatibility build. See
-`docs/security/profiles.md` for the security profiles and
-`CMakePresets.json` for the named configurations.
+The default build uses Qt 6.4 (`OYAMA_QT_MAJOR=6`) and requires C++20.
+`compat_test` checks that the `oyama::` aliases are the standard-library types.
+Select the Qt major with `-DOYAMA_QT_MAJOR=5` for the optional Qt 5.15.2
+compatibility build. See `docs/security/profiles.md` for the security profiles
+and `CMakePresets.json` for the named configurations.
 
 The equivalent direct CMake commands are:
 
@@ -171,14 +122,11 @@ ctest --test-dir build --output-on-failure
 sudo cmake --install build
 ```
 
-Use `su` instead of `sudo` on a base NetBSD system where `sudo` is not
-installed. `-j2` is deliberately portable; raise it only when the host has
-enough memory, because each integration test can start a PostgreSQL cluster.
+`-j2` is deliberately conservative; raise it only when the host has enough
+memory, because each integration test can start a PostgreSQL cluster.
 
 The suite includes unit, integration, CLI, Qt, and security tests. Integration
-tests return `77` (skip) when the PostgreSQL server tools are unavailable. OpenBSD and NetBSD must be rebuilt
-and tested on their native hosts or VMs; a Linux result is not evidence for
-either binary.
+tests return `77` (skip) when the PostgreSQL server tools are unavailable.
 
 The integration tests create their own throwaway clusters under `TMPDIR` and
 set their own XDG paths. If they fail with state-related messages such as
@@ -205,13 +153,8 @@ The vendored prefix lives in `third_party/prefix` and is not committed.
 
 ## Runtime requirements
 
-- **Linux:** glibc, Qt 6 runtime libraries, libpq 14+, and a local PostgreSQL
-  server.
-- **FreeBSD:** FreeBSD 15.x, Qt 6, libpq, PostgreSQL, and an X11 window manager
-  for the desktop shell.
-- **OpenBSD:** Qt 6, libpq, and PostgreSQL from the native package set.
-- **NetBSD:** NetBSD 11.0, Qt 6, libpq 14+, PostgreSQL 18 server and client
-  from pkgsrc, and an X11 window manager for the desktop shell.
+- glibc, Qt 6 runtime libraries, libpq 14+, and a local PostgreSQL server.
+- An X11 or Wayland session for the desktop shell.
 
 The application is local-only: it has no account system, telemetry, or cloud
 sync. The managed cluster listens only on a Unix socket and does not open a TCP
@@ -219,10 +162,14 @@ port.
 
 Migrations are located in this order:
 
-1. `OYAMA_MIGRATIONS_DIR`
-2. the source-tree path recorded at build time
-3. `share/oyama-hrt/migrations` under the install prefix
-4. `storage/migrations` relative to the current directory
+1. `OYAMA_MIGRATIONS_DIR` (must be absolute)
+2. `share/oyama-hrt/migrations` under the install prefix
+3. the source-tree path recorded at build time
+
+There is no CWD-relative fallback. The selected directory must be a real
+directory (not a symlink), owned by the current user or root, and must not be
+writable by group or others; otherwise `MigrationRunner` refuses to load it.
+`--migrations DIR` also requires an absolute path.
 
 For a relocatable release directory, set the variable explicitly:
 

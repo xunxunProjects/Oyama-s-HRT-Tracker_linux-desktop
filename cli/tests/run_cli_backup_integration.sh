@@ -39,6 +39,11 @@ run_cli() {
         --migrations "$migrations" "$@"
 }
 
+run_cli_b() {
+    "$cli" --port "$port" --dbname oyama_hrt_backup_test_b \
+        --migrations "$migrations" "$@"
+}
+
 cleanup() {
     run_cli db stop >/dev/null 2>&1 || true
     rm -rf "$workdir"
@@ -48,10 +53,18 @@ trap cleanup EXIT
 run_cli db setup --managed --yes >/dev/null
 phrase="correct horse battery staple"
 printf '%s\n' "$phrase" | run_cli vault setup --phrase-stdin \
-    --kdf-ops 1 --kdf-mem 8388608 >/dev/null
+    --kdf-ops 1 --kdf-mem 8388608 --allow-weak-kdf >/dev/null
+
+run_cli_b db init >/dev/null
+printf '%s\n' "$phrase" | run_cli_b vault setup --phrase-stdin \
+    --kdf-ops 1 --kdf-mem 8388608 --allow-weak-kdf >/dev/null
 
 run_unlocked() {
     printf '%s\n' "$phrase" | run_cli --phrase-stdin "$@"
+}
+
+run_unlocked_b() {
+    printf '%s\n' "$phrase" | run_cli_b --phrase-stdin "$@"
 }
 
 bundle="$workdir/backup.oyamaebk"
@@ -63,7 +76,7 @@ if grep -q "plaintext health data" <<<"$export_output"; then
 fi
 test -f "$bundle"
 test "$(dd if="$bundle" bs=1 count=8 2>/dev/null)" = "OYAMAEBK"
-mode="$(stat -c %a "$bundle" 2>/dev/null || stat -f %Lp "$bundle")"
+mode="$(stat -c %a "$bundle")"
 test "$mode" = "600"
 
 preview_output="$(run_unlocked backup preview "$bundle")"
@@ -82,11 +95,25 @@ import_output="$(run_unlocked backup import "$bundle")"
 grep -q $'applied\tyes' <<<"$import_output"
 run_unlocked doses list --mode transfem | grep -q "$dose_id"
 
+bundle_before="$workdir/before-delete.oyamaebk"
+run_unlocked backup export "$bundle_before" >/dev/null
+run_unlocked_b backup import "$bundle_before" | grep -q $'applied\tyes'
+run_unlocked_b doses list --mode transfem | grep -q "$dose_id"
+
+run_unlocked doses remove --id "$dose_id" >/dev/null
+bundle_after="$workdir/after-delete.oyamaebk"
+run_unlocked backup export "$bundle_after" >/dev/null
+run_unlocked_b backup import "$bundle_after" | grep -q $'applied\tyes'
+if run_unlocked_b doses list --mode transfem | grep -q "$dose_id"; then
+    echo "deleted dose was resurrected on the second device" >&2
+    exit 1
+fi
+
 plain="$workdir/backup.json"
 plain_output="$(run_unlocked backup export "$plain" --plaintext)"
 grep -q "plaintext health data" <<<"$plain_output"
 grep -q '"format":"oyama-hrt-complete-backup"' "$plain"
-plain_mode="$(stat -c %a "$plain" 2>/dev/null || stat -f %Lp "$plain")"
+plain_mode="$(stat -c %a "$plain")"
 test "$plain_mode" = "600"
 
 if run_unlocked backup import "$plain" >"$workdir/plain.out" \
